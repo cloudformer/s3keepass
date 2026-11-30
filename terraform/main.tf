@@ -2,7 +2,7 @@
 # which deploys a released s3keepass from PyPI (s3keepass_version, default: the version the module was tested with).
 module "s3keepass" {
   source  = "cloudformer/infra/aws//modules/s3keepass"
-  version = "0.2.0"
+  version = "0.2.6"
   # source = "../../terraform-aws-infra/modules/s3keepass" # local: the module's working tree, before a release
   # s3keepass_version = "X.Y.Z" # unset: the s3keepass release this module version ships with; set only to deploy another one
 

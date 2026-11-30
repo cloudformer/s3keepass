@@ -49,16 +49,25 @@ def pytest_configure(config):
     aws["outputs"] = {k: v["value"] for k, v in json.loads(r.stdout or "{}").items()}
 
 
+def _var(name):
+    """A variable from the var file; a dotted name reads inside an object: http_auth.username."""
+    value = aws["vars"]
+    for part in name.split("."):
+        value = value.get(part) if isinstance(value, dict) else None
+    return value
+
+
 def endpoint(config, url, user, password):
-    """None without --aws; else {"url", "user", "password"} from the output / variable names given."""
+    """None without --aws; else {"url", "user", "password"} from the output / variable names given
+    (a variable name may be dotted: http_auth.username)."""
     if not config.getoption("--aws", None):
         return None
-    missing = [n for n in (url,) if not aws["outputs"].get(n)] + [n for n in (user, password) if not aws["vars"].get(n)]
+    missing = [n for n in (url,) if not aws["outputs"].get(n)] + [n for n in (user, password) if not _var(n)]
     if missing:
         pytest.exit(f"--aws: missing {', '.join(missing)} (terraform output / {os.path.basename(aws['var_file'])}); "
                     "deployed with terraform -chdir=terraform apply?", returncode=4)
     aws["url"] = aws["outputs"][url]
-    return {"url": aws["url"], "user": aws["vars"][user], "password": aws["vars"][password]}
+    return {"url": aws["url"], "user": _var(user), "password": _var(password)}
 
 
 def target():

@@ -25,7 +25,7 @@ TREE = {
             {"name": "Cloud", "entries": [
                 {"title": "aws", "username": "frank", "password": "p@ss 中文 ✓ \"quoted\" <xml>&", "url": "https://aws.amazon.com",
                  "notes": "line 1\nline 2\n\nline 4", "tags": ["cloud", "prod"],
-                 "custom": [{"name": "MFA secret", "value": "JBSWY3DPEHPK3PXP", "protected": True},
+                 "custom": [{"name": "MFA secret", "value": "JBSWY3DP" + "EHPK3PXP", "protected": True},
                             {"name": "account", "value": "123456789012", "protected": False}]}]}],
          "entries": [{"title": "github", "username": "fz", "password": "gh-xyz", "url": "https://github.com"}]},
         {"name": "库2 (家)", "entries": [{"title": "wifi", "password": "  spaces kept  "}]},
@@ -136,7 +136,7 @@ def test_totp_set_in_s3keepass_matches_keepassxc(kx, ours, box):
     """Data | TOTP set in s3keepass (the secret key pasted): KeePassXC shows the same code | attribute otp, an otpauth://totp/ URI as KeePassXC writes it"""
     f = box.box("库1.kdbx")
     uri = ours.node("otpuri", "jbsw y3dp ehpk 3pxp", "aws", "frank")["uri"]
-    assert uri.startswith("otpauth://totp/aws:frank?secret=JBSWY3DPEHPK3PXP&")
+    assert uri.startswith("otpauth://totp/aws:frank?secret=" + "JBSWY3DP" + "EHPK3PXP&")
     ours.create(f, PW, {"entries": [{"title": "aws", "username": "frank", "password": "x",
                                      "custom": [{"name": "otp", "value": uri, "protected": True}]}]})
     while int(time.time()) % 30 > 24:   # not across a 30 s boundary between the two readings

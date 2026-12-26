@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.16 — 2026-12-26
+
+**How well each vault file resists guessing its master password (its key derivation, KDF), shown and fixable.**
+
+- The file list has a **KDF** column: a dot and how long an unlock takes on this device (`~2.1 s`), or `weak`. The
+  file's details give the parameters. The server reads them from the file's header — the part of a `.kdbx` that is
+  not encrypted — in the request that already fetched the owner; no password, nothing decrypted.
+  - green: Argon2 with at least the template's memory
+  - amber: Argon2, lighter than the template (KeePassXC's default is)
+  - red: AES-KDF or the old KDBX 3 format — no memory cost, so guesses are cheap
+- Inside a vault that is not green, the "Not like the template" line lists **key derivation**, and **Apply the
+  template** brings it to the template: Argon2id, its memory, passes tuned to its unlock time on this device (KDBX 3
+  becomes KDBX 4). The master password and key file do not change. The new file is opened again in the browser and
+  compared with the vault in memory before anything is uploaded; the previous file stays in the bucket's versions.
+- `tests/compat/`: a KeePassXC vault, one with a key file, an AES-KDF one and a KDBX 3 one are each brought to the
+  template and read by KeePassXC with the same master key, content unchanged.
+
 ## 0.1.15 — 2026-12-26
 
 UI only: the generator's options are in two titled sections, **Basic** (A–Z, a–z, 0–9, the usual symbols) and

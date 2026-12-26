@@ -17,7 +17,9 @@
 // tree.json: {"groups": [{"name", "groups": [...], "entries": [...]}], "entries": [{title, username, password,
 // url, notes, tags, custom: [{name, value, protected}]}]}. ops.json: [["addGroup", "A/B"], ["renameGroup",
 // "A/B", "C"], ["removeGroup", "A"], ["addEntry", "A", {...}], ["editEntry", "A/title", {...}],
-// ["removeEntry", "A/title"], ["moveEntries", ["A/title", ...], "B"], ["moveGroup", "A", "B"], ["clearHistory"], ["setMasterKey", "new password", "<key file or null>"]]. Paths are below the root group, "" is the root.
+// ["removeEntry", "A/title"], ["moveEntries", ["A/title", ...], "B"], ["moveGroup", "A", "B"], ["clearHistory"], ["setMasterKey", "new password", "<key file or null>"], ["hardenKdf", <template>] (the UI's "Apply the
+// template" for the key derivation; the file is then saved as the UI saves it: read back and compared first)]. To make the
+// weak files that step is for: ["aesKdf"] (AES-KDF in KDBX 4), ["kdbx3"] (the old format). Paths are below the root group, "" is the root.
 // Exit 2 with {"error": "InvalidKey"} when the password (or a key file) does not open the vault.
 'use strict';
 const fs = require('fs');
@@ -53,7 +55,7 @@ function page() {
 
 const {Vault, kdbxweb, buffer} = page();
 const read = f => buffer(fs.readFileSync(f));
-const write = async (db, f) => fs.writeFileSync(f, Buffer.from(await Vault.save(db)));
+const write = async (db, f, verified) => fs.writeFileSync(f, Buffer.from(await (verified ? Vault.saveVerified(db) : Vault.save(db))));
 
 function find(db, p, kind) {
   let g = db.getDefaultGroup();
@@ -112,13 +114,16 @@ async function main() {
     return await Vault.totp(otp ? otp.value : '', +out * 1000);
   }
   if (cmd === 'info') {
+    if (!db.header.kdfParameters) return {version: db.header.versionMajor, kdf_info: Vault.kdfInfo(db), level: Vault.kdfLevel(Vault.kdfInfo(db), template)};
     const kdf = db.header.kdfParameters, uuid = kdbxweb.ByteUtils.bytesToBase64(kdf.get('$UUID'));
     const name = Object.keys(kdbxweb.Consts.KdfId).find(k => kdbxweb.Consts.KdfId[k] === uuid);
     const cipher = Object.keys(kdbxweb.Consts.CipherId).find(k => kdbxweb.Consts.CipherId[k] === db.header.dataCipherUuid.id);
     const num = v => typeof v === 'number' ? v : v.value;
-    return {version: db.header.versionMajor, cipher, kdf: name, memory: num(kdf.get('M') || 0), iterations: num(kdf.get('I') || 0)};
+    return {version: db.header.versionMajor, cipher, kdf: name, memory: num(kdf.get('M') || 0), iterations: num(kdf.get('I') || 0),
+            kdf_info: Vault.kdfInfo(db), level: Vault.kdfLevel(Vault.kdfInfo(db), template)};
   }
   if (cmd === 'edit') {
+    let hardened = false;
     for (const [op, p, x] of JSON.parse(fs.readFileSync(arg, 'utf8'))) {
       if (op === 'addGroup') { const i = p.lastIndexOf('/'); Vault.addGroup(db, find(db, i < 0 ? '' : p.slice(0, i)), p.slice(i + 1)); }
       else if (op === 'renameGroup') Vault.renameGroup(find(db, p), x);
@@ -130,9 +135,12 @@ async function main() {
       else if (op === 'moveEntries') Vault.moveEntries(db, p.map(e => find(db, e, 'entry')), find(db, x, 'group'));
       else if (op === 'moveGroup') Vault.moveGroup(db, find(db, p), find(db, x));
       else if (op === 'setMasterKey') await Vault.setMasterKey(db, p, x ? read(x) : null);
+      else if (op === 'hardenKdf') { await Vault.hardenKdf(db, p); hardened = true; }
+      else if (op === 'aesKdf') db.setKdf(kdbxweb.Consts.KdfId.Aes);
+      else if (op === 'kdbx3') db.setVersion(3);
       else throw new Error(`unknown op ${op}`);
     }
-    await write(db, out);
+    await write(db, out, hardened);
     return {ok: true};
   }
   throw new Error(`unknown command ${cmd}`);

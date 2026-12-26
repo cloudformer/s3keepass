@@ -477,6 +477,51 @@ def test_tree_lists_folders_and_files(fake_s3):
     assert [f["name"] for f in out["folders"][1]["files"]] == ["b"]
 
 
+# ---- the file list reads each vault's key derivation from its (unencrypted) header ----
+
+def kdbx4_header(kind_hex, **numbers):
+    """A KDBX 4 header with only what matters here: the cipher field, then the KDF dictionary."""
+    import struct
+    entries = bytes([0x42]) + struct.pack("<i", 5) + b"$UUID" + struct.pack("<i", 16) + bytes.fromhex(kind_hex)
+    for name, (code, fmt, value) in numbers.items():
+        entries += bytes([code]) + struct.pack("<i", len(name)) + name.encode() + struct.pack("<i", struct.calcsize(fmt)) + struct.pack(fmt, value)
+    kdf = b"\x00\x01" + entries + b"\x00"
+    field = lambda fid, data: bytes([fid]) + struct.pack("<I", len(data)) + data   # noqa: E731
+    return (bytes.fromhex("03d9a29a67fb4bb5") + struct.pack("<HH", 1, 4) + field(2, b"\x31" * 16) + field(11, kdf)
+            + field(0, b"\r\n\r\n") + b"ciphertext" * 500)
+
+
+ARGON2ID, ARGON2D, AES = "9e298b1956db4773b23dfc3ec6f0a1e6", "ef636ddf8c29444b91f7a9a403e30a0c", "c9d9f39a628a4460bf740d08c18a4fea"
+
+
+def test_the_file_list_shows_each_vaults_key_derivation(fake_s3):
+    import struct
+    create("strong", kdbx4_header(ARGON2ID, M=(5, "<Q", 128 << 20), I=(5, "<Q", 14), P=(4, "<I", 2)))
+    create("lighter", kdbx4_header(ARGON2D, M=(5, "<Q", 64 << 20), I=(5, "<Q", 10), P=(4, "<I", 2)))
+    create("aes", kdbx4_header(AES, R=(5, "<Q", 60000)))
+    create("old", bytes.fromhex("03d9a29a67fb4bb5") + struct.pack("<HH", 1, 3) + bytes([2]) + struct.pack("<H", 16) + b"\x31" * 16
+           + bytes([6]) + struct.pack("<H", 8) + struct.pack("<Q", 6000) + b"rest")
+    create("unreadable")                       # the signature, then nothing a header holds
+    files = {f["name"]: f["kdf"] for f in call("GET", "/api/tree")[1]["folders"][0]["files"]}
+    assert files["strong"] == {"version": 4, "kind": "Argon2id", "memory_mib": 128, "iterations": 14, "parallelism": 2}
+    assert files["lighter"] == {"version": 4, "kind": "Argon2d", "memory_mib": 64, "iterations": 10, "parallelism": 2}
+    assert files["aes"] == {"version": 4, "kind": "AES-KDF", "memory_mib": 0, "iterations": 60000, "parallelism": 1}
+    assert files["old"] == {"version": 3, "kind": "AES-KDF", "memory_mib": 0, "iterations": 6000, "parallelism": 1}
+    assert files["unreadable"] is None
+
+
+def test_the_header_is_all_the_file_list_reads(fake_s3, monkeypatch):
+    create("big", kdbx4_header(ARGON2ID, M=(5, "<Q", 128 << 20), I=(5, "<Q", 14), P=(4, "<I", 2)))
+    asked, get = [], fake_s3.get_object
+
+    def spy(**kw):
+        asked.append(kw.get("Range"))
+        return get(**kw)
+    monkeypatch.setattr(fake_s3, "get_object", spy)
+    assert call("GET", "/api/tree")[1]["folders"][0]["files"][0]["owner"] == "admin"
+    assert "bytes=0-4095" in asked
+
+
 # ---- task 3: owner = who created the vault (http_auth: the user; cloudflare_auth: the email) ----
 
 def as_user(monkeypatch, user):

@@ -290,3 +290,62 @@ def test_add_and_remove_key_file(kx, ours, box):
     assert ours.tree(without, PW, kx_key) == expected(TREE, "库1", NEW_BIN)
     with pytest.raises(Refused):
         ours.tree(without, PW)
+
+
+# ---- the key derivation: a vault weaker than the template is brought to it ("Apply the template"), and stays a file
+# KeePassXC opens with the same master key ----
+
+HARDEN = {"kdf": {"memory_mib": 128, "parallelism": 2, "unlock_ms": 300}}   # the base template's memory; a short unlock keeps the tests quick
+
+
+def header_kdf(box, name):
+    """What the server's file list reads: the key derivation in the file's first bytes, without the password."""
+    import lambda_function
+    with open(box.host(name), "rb") as fh:
+        return lambda_function._kdf(fh.read(4096))
+
+
+def test_keepassxc_vault_brought_to_the_template(kx, ours, box):
+    """Security | a KeePassXC vault with a lighter key derivation is brought to the template in s3keepass, and KeePassXC still opens it | same master password, same content; Argon2id at the template's memory; the server reads the change from the file's header"""
+    f, out = box.box("kx.kdbx"), box.box("strong.kdbx")
+    kx.create(f, PW, decryption_time=200)
+    kx.mkdir(f, PW, "工作")
+    kx.add(f, PW, "工作/aws", username="frank", url="https://aws.amazon.com", notes="line 1\nline 2", entry_password="p@ss 中文 ✓")
+    before, was = kx.tree(f, PW), ours.info(f, PW)
+    assert was["level"] != "good" and header_kdf(box, "kx.kdbx") == was["kdf_info"]
+    ours.edit(f, PW, [["hardenKdf", HARDEN]], out)
+    assert kx.tree(out, PW) == ours.tree(out, PW) == before
+    now = ours.info(out, PW)
+    assert now["level"] == "good" and now["kdf"] == "Argon2id" and now["memory"] == 128 * 1024 * 1024 and now["iterations"] >= 4
+    assert header_kdf(box, "strong.kdbx") == now["kdf_info"]
+    with pytest.raises(Refused):
+        kx.tree(out, "not the password")
+
+
+def test_key_file_vault_brought_to_the_template(kx, ours, box):
+    """Security | the same with password + key file | the key file still opens it, and is still needed"""
+    f, key, out = box.box("kx.kdbx"), box.box("kx.keyx"), box.box("strong.kdbx")
+    kx.create(f, PW, key_file=key, decryption_time=200)
+    kx.mkdir(f, PW, "工作", key)
+    before = kx.tree(f, PW, key)
+    ours.edit(f, PW, [["hardenKdf", HARDEN]], out, key=key)
+    assert kx.tree(out, PW, key) == ours.tree(out, PW, key) == before
+    assert header_kdf(box, "strong.kdbx")["kind"] == "Argon2id" and header_kdf(box, "strong.kdbx")["memory_mib"] == 128
+    with pytest.raises(Refused):
+        kx.tree(out, PW)
+
+
+@pytest.mark.parametrize("weak,version", [("aesKdf", 4), ("kdbx3", 3)])
+def test_weak_vault_brought_to_the_template(kx, ours, box, weak, version):
+    """Security | a vault with AES-KDF, or in the old KDBX 3 format, is brought to the template | it becomes KDBX 4 with Argon2id; KeePassXC reads the same content before and after"""
+    f, old, out = box.box("库1.kdbx"), box.box("weak.kdbx"), box.box("strong.kdbx")
+    ours.create(f, PW, TREE)
+    ours.edit(f, PW, [[weak]], old)
+    before, was = kx.tree(old, PW), header_kdf(box, "weak.kdbx")
+    assert ours.info(old, PW)["level"] == "bad" and (was["kind"], was["version"]) == ("AES-KDF", version)
+    ours.edit(old, PW, [["hardenKdf", HARDEN]], out)
+    assert kx.tree(out, PW) == ours.tree(out, PW) == before
+    now = ours.info(out, PW)
+    assert now["level"] == "good" and now["version"] == 4 and now["kdf"] == "Argon2id"
+    assert header_kdf(box, "strong.kdbx") == now["kdf_info"]
+

@@ -76,11 +76,14 @@ class FakeS3:
                       meta=dict(kwargs.get("Metadata") or {}))
         return {"ETag": v["etag"], "VersionId": v["id"]}
 
-    def get_object(self, Bucket, Key, VersionId=None):
+    def get_object(self, Bucket, Key, VersionId=None, Range=None):
         v = next((x for x in self.versions.get(Key, []) if x["id"] == VersionId), None) if VersionId else self._current(Key)
         if not v or v["deleted"]:
             self._err("NoSuchVersion" if VersionId else "NoSuchKey", "GetObject")
-        return {"ETag": v["etag"], "VersionId": v["id"], "Body": io.BytesIO(v["body"]), "Metadata": v.get("meta", {})}
+        body = v["body"]
+        if Range:                                     # "bytes=0-<last>", as the file list asks for a vault's header
+            body = body[:int(Range.split("-")[1]) + 1]
+        return {"ETag": v["etag"], "VersionId": v["id"], "Body": io.BytesIO(body), "Metadata": v.get("meta", {})}
 
     def head_object(self, Bucket, Key):
         cur = self._current(Key)

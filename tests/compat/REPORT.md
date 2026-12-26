@@ -1,10 +1,10 @@
 # s3keepass compatibility report · [tasks](TASKS.md)
 
-Generated 2026-11-20 by `pytest tests` · s3keepass 0.1.11 · Python 3.9.6
+Generated 2026-12-26 by `pytest tests` · s3keepass 0.1.16 · Python 3.9.6
 
 Each row is one feature exercised the same way on the reference and on the project; results, types and errors must match. The feature list only grows (a removed case would show in git), so the support percentage can only move up.
 
-Whole test run: **102 passed**, 0 failed, 0 expected failures (known gaps), 0 skipped — regression suite (`tests/`) and compatibility suite (`tests/compat/`) together.
+Whole test run: **111 passed**, 0 failed, 0 expected failures (known gaps), 0 skipped — regression suite (`tests/`) and compatibility suite (`tests/compat/`) together.
 
 Open tasks: none — see [TASKS.md](TASKS.md).
 
@@ -22,7 +22,7 @@ What each business step is checked by. ✅ every listed test passed · 🔴 one 
 
 ## s3keepass vault files vs KeePassXC (lambda_handler in-process) — reference: KeePassXC 2.7.9 (keepassxc-cli, Docker)
 
-**Support 100%** (20 / 20 features) · 20 verified
+**Support 100%** (24 / 24 features) · 24 verified
 
 ✅ verified · ❌ gap — known difference, the note names the task that closes it · ⚪ quirk — documented, deliberately not aligned · ⛔ unsupported by design, refused with NotSupportedError · 🟡 fixed — xfail marker to remove · 🔴 regression · ⏭ not run
 
@@ -51,3 +51,8 @@ What each business step is checked by. ✅ every listed test passed · 🔴 one 
 | **Metadata** | | |
 | a new vault follows the template (base_template.json) | ✅ | groups, no entry history, no recycle bin, its KDF memory; KeePassXC reads it so |
 | new vaults: KDBX 4, AES-256, Argon2id 128 MiB, passes tuned to >= 1.5 s | ✅ | against brute force (Frank, 2026-11-11: was a fixed 64 MiB x 8) |
+| **Security** | | |
+| a KeePassXC vault with a lighter key derivation is brought to the template in s3keepass, and KeePassXC still opens it | ✅ | same master password, same content; Argon2id at the template's memory; the server reads the change from the file's header |
+| a vault with AES-KDF, or in the old KDBX 3 format, is brought to the template | ✅ | it becomes KDBX 4 with Argon2id; KeePassXC reads the same content before and after |
+| a vault with AES-KDF, or in the old KDBX 3 format, is brought to the template | ✅ | it becomes KDBX 4 with Argon2id; KeePassXC reads the same content before and after |
+| the same with password + key file | ✅ | the key file still opens it, and is still needed |

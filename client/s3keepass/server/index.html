@@ -357,7 +357,8 @@ const Vault = (() => {
   // passes is tuned on this device so that opening the vault takes at least UNLOCK_MS (the file lives on S3).
   // the defaults = base_template.json; the template from /api/template (base + the deployment's custom) sets its own
   const KDF = {memory_mib: 128, parallelism: 2, unlock_ms: 2000}, KDF_MIN_ITERATIONS = 4;
-  async function kdfIterations({memory_mib, parallelism, unlock_ms: targetMs} = KDF) {
+  // this device's Argon2id speed at that memory: time(n passes) ~ fixed + n * pass, in ms
+  async function kdfSpeed({memory_mib, parallelism} = KDF) {
     const run = async time => {
       const t0 = Date.now();
       await argon2.hash({pass: new Uint8Array(16), salt: new Uint8Array(32), time, mem: memory_mib * 1024, hashLen: 32,
@@ -365,19 +366,48 @@ const Vault = (() => {
       return Date.now() - t0;
     };
     await run(1);                                          // warm-up: loads the WASM, allocates the memory
-    const t1 = await run(1), t3 = await run(3);            // time(n) ~ fixed + n * pass, measured on this device
-    const pass = Math.max((t3 - t1) / 2, 1), fixed = Math.max(t1 - pass, 0);
-    return Math.max(KDF_MIN_ITERATIONS, Math.ceil((targetMs * 1.15 - fixed) / pass));   // +15%: stay above the target
+    const t1 = await run(1), t3 = await run(3);
+    const pass = Math.max((t3 - t1) / 2, 1);
+    return {pass, fixed: Math.max(t1 - pass, 0)};
   }
-  // a new vault: KDBX 4, AES-256, Argon2id with the template's memory, passes tuned to its unlock time here (KeePassXC
-  // tunes the same way); then the template's groups, extra fields, entry history and recycle bin
-  async function create(name, password, keyFile, template) {
-    const db = K.Kdbx.create(await creds(password, keyFile), name), kdf = Object.assign({}, KDF, template && template.kdf);
+  async function kdfIterations(kdf = KDF) {
+    const {pass, fixed} = await kdfSpeed(kdf);
+    return Math.max(KDF_MIN_ITERATIONS, Math.ceil((kdf.unlock_ms * 1.15 - fixed) / pass));   // +15%: stay above the target
+  }
+  // the template's key derivation on a vault: Argon2id, its memory, passes tuned to its unlock time on this device (a
+  // KDBX 3 file becomes KDBX 4). The master key and what the vault holds stay as they are; the next save encrypts with it.
+  async function hardenKdf(db, template) {
+    const kdf = Object.assign({}, KDF, template && template.kdf), iterations = await kdfIterations(kdf);
+    if (db.header.versionMajor < 4) db.upgrade();
     db.setKdf(K.Consts.KdfId.Argon2id);
     const p = db.header.kdfParameters, T = K.VarDictionary.ValueType;
     p.set('M', T.UInt64, K.Int64.from(kdf.memory_mib * 1024 * 1024));
-    p.set('I', T.UInt64, K.Int64.from(await kdfIterations(kdf)));
+    p.set('I', T.UInt64, K.Int64.from(iterations));
     p.set('P', T.UInt32, kdf.parallelism);
+  }
+  // a vault's key derivation, in the shape the file list gets it from the server (which reads the file's header)
+  function kdfInfo(db) {
+    const p = db.header.kdfParameters, num = v => v == null ? 0 : typeof v === 'number' ? v : v.value;
+    if (db.header.versionMajor < 4 || !p) return {version: db.header.versionMajor, kind: 'AES-KDF', memory_mib: 0, iterations: num(db.header.keyEncryptionRounds), parallelism: 1};
+    const id = K.ByteUtils.bytesToBase64(p.get('$UUID'));
+    const kind = id === K.Consts.KdfId.Argon2id ? 'Argon2id' : id === K.Consts.KdfId.Argon2d ? 'Argon2d' : 'AES-KDF';
+    return kind === 'AES-KDF' ? {version: db.header.versionMajor, kind, memory_mib: 0, iterations: num(p.get('R')), parallelism: 1}
+      : {version: db.header.versionMajor, kind, memory_mib: Math.round(num(p.get('M')) / 1048576), iterations: num(p.get('I')), parallelism: num(p.get('P')) || 1};
+  }
+  // bad: not Argon2 (AES-KDF needs no memory, so guesses are cheap on graphics cards), or KDBX 3
+  // warn: Argon2 with less memory than the template, or fewer passes than a new vault ever gets
+  // good: Argon2 with at least the template's memory
+  function kdfLevel(k, template) {
+    const want = Object.assign({}, KDF, template && template.kdf);
+    if (!k || k.version < 4 || !/^Argon2/.test(k.kind)) return 'bad';
+    return k.memory_mib >= want.memory_mib && k.iterations >= KDF_MIN_ITERATIONS ? 'good' : 'warn';
+  }
+  const kdfText = k => /^Argon2/.test(k.kind) ? `${k.kind} ${k.memory_mib} MiB × ${k.iterations}` : `${k.kind}${k.version < 4 ? ' (KDBX 3)' : ''}`;
+  // a new vault: KDBX 4, AES-256, Argon2id with the template's memory, passes tuned to its unlock time here (KeePassXC
+  // tunes the same way); then the template's groups, extra fields, entry history and recycle bin
+  async function create(name, password, keyFile, template) {
+    const db = K.Kdbx.create(await creds(password, keyFile), name);
+    await hardenKdf(db, template);
     if (template) applyTemplate(db, template);
     return db;
   }
@@ -411,6 +441,9 @@ const Vault = (() => {
       out.push({what: 'entry history kept', now: db.meta.historyMaxItems, template: t.history_max_items});
     if (typeof t.recycle_bin === 'boolean' && !!db.meta.recycleBinEnabled !== t.recycle_bin)
       out.push({what: 'recycle bin', now: db.meta.recycleBinEnabled ? 'on' : 'off', template: t.recycle_bin ? 'on' : 'off'});
+    const k = kdfInfo(db), want = Object.assign({}, KDF, t.kdf);
+    if (kdfLevel(k, t) !== 'good')   // kdf: followTemplate does not do this one — hardenKdf does, and it takes seconds
+      out.push({what: 'key derivation', kdf: true, now: kdfText(k), template: `Argon2id ${want.memory_mib} MiB, about ${want.unlock_ms / 1000} s to unlock`});
     return out;
   }
   // bring those settings in line with the template (and clean up what it no longer keeps)
@@ -423,6 +456,18 @@ const Vault = (() => {
   const deleteIsFinal = (db, item) => !db.meta.recycleBinEnabled || inRecycleBin(db, item);
   const open = async (bytes, password, keyFile) => K.Kdbx.load(bytes, await creds(password, keyFile));
   function save(db) { db.cleanup({historyRules: true}); return db.save(); }
+  // what a vault holds, as one string: every group, entry, field, tag, history length and attachment name
+  function fingerprint(db) {
+    const walk = g => [g.name || '', g.entries.map(e => [fields(e), e.history.length, [...e.binaries.keys()].sort()]), g.groups.map(walk)];
+    return JSON.stringify(walk(db.getDefaultGroup()));
+  }
+  // save, then open those bytes again with the same master key and compare what they hold with the vault in memory:
+  // the bytes come back only when they read the same (used after the key derivation changed, before any upload)
+  async function saveVerified(db) {
+    const bytes = await save(db), again = await K.Kdbx.load(bytes.slice(0), db.credentials);
+    if (fingerprint(again) !== fingerprint(db)) throw new Error('the re-encrypted vault does not read back the same');
+    return bytes;
+  }
   async function setMasterKey(db, password, keyFile) {
     await db.credentials.setPassword(password ? pv(password) : null);
     await db.credentials.setKeyFile(await keyMaterial(keyFile));
@@ -518,7 +563,7 @@ const Vault = (() => {
     const n = ((mac[at] & 127) << 24 | mac[at + 1] << 16 | mac[at + 2] << 8 | mac[at + 3]) % 10 ** o.digits;
     return {code: String(n).padStart(o.digits, '0'), remaining: o.period - t % o.period};
   }
-  return {create, open, save, setMasterKey, isMasterKey, newKeyFile, fields, addEntry, editEntry, addGroup, renameGroup, recycleBin,
+  return {create, open, save, saveVerified, fingerprint, hardenKdf, kdfInfo, kdfLevel, kdfText, kdfSpeed, setMasterKey, isMasterKey, newKeyFile, fields, addEntry, editEntry, addGroup, renameGroup, recycleBin,
           inRecycleBin, remove, moveEntries, moveGroup, templateFields, deleteIsFinal, clearHistory, templateDiff, followTemplate,
           OTP, parseOtp, otpUri, totp};
 })();
@@ -1028,6 +1073,32 @@ const navBtn = (label, to) => h('button', {class: 'btn m-only m-nav', onclick: (
 
 let F = {folder: '', file: null, ticked: new Set(), folders: [], closed: new Set()};   // the file page: selected folder, file, ticked file names, folded folders
 
+// ---- a vault file's key derivation (KDF): what each guess at its master password costs. The server reads it from the
+// file's header; the dot compares it with the template; the time is this device's, worked out from one measurement ----
+let kdfRate = null, kdfMeasuring = false;   // this device's Argon2: ms = fixed + per * MiB * passes; measured once, remembered
+try { const r = JSON.parse(store.get('kdfRate')); if (r && r.per > 0 && r.fixed >= 0) kdfRate = r; } catch (e) {}
+function measureKdf() {
+  if (kdfRate || kdfMeasuring) return;
+  kdfMeasuring = true;
+  setTimeout(async () => {   // after the list is on screen: Argon2 holds the page for a moment
+    try {
+      const sp = await Vault.kdfSpeed({memory_mib: 32, parallelism: 1});
+      kdfRate = {per: sp.pass / 32, fixed: sp.fixed};
+      store.set('kdfRate', JSON.stringify(kdfRate));
+      if (!S) renderHome();
+    } catch (e) {}
+  }, 400);
+}
+function kdfMark(k, long) {
+  if (!k) return h('span', {class: 'muted'}, '—');
+  const level = Vault.kdfLevel(k, F.template), argon = /^Argon2/.test(k.kind);
+  const time = !argon || level === 'bad' ? '' : !kdfRate ? '…' : (ms => ms < 100 ? '<0.1 s' : `~${(ms / 1000).toFixed(1)} s`)(kdfRate.fixed + kdfRate.per * k.memory_mib * k.iterations);
+  const why = level === 'good' ? 'as strong as the template'
+    : (level === 'bad' ? 'weak: each guess at the master password is cheap' : 'lighter than the template') + ' — open the vault and apply the template';
+  return h('span', {title: long ? null : `${Vault.kdfText(k)}: ${why}`}, h('span', {class: 'hdot ' + level}),
+    long ? [Vault.kdfText(k), time && time !== '…' ? `${time} to unlock on this device` : null, why].filter(Boolean).join(' · ') : (level === 'bad' ? 'weak' : time));
+}
+
 async function showHome() {
   setLogo('locked');
   $('#vault').hidden = true; $('#home').hidden = false; $('#search').hidden = true;
@@ -1043,6 +1114,7 @@ async function showHome() {
   F.file = F.file && files.find(x => x.name === F.file.name) || null;
   vaults = files;   // checkName: no two vaults with one name in a folder
   renderHome();
+  if (!F.template) call('GET', '/api/template').then(r => { F.template = r.template; if (!S) renderHome(); }).catch(() => {});   // until then: the base values
 }
 
 function renderHome() {
@@ -1079,13 +1151,14 @@ function renderHome() {
       onchange: ev => { ev.target.checked ? F.ticked.add(x.name) : F.ticked.delete(x.name); renderHome(); }})),
     h('td', {class: 't'}, safe(false), ' ', `${x.name}.kdbx`), h('td', {class: 'muted'}, x.owner || '—'),
     h('td', {class: 'muted'}, size(x.size)), h('td', {class: 'muted'}, when(x.modified)),
-    h('td', {class: 'muted'}, unlockMark(x.last_unlock))));
+    h('td', {class: 'muted'}, unlockMark(x.last_unlock)), h('td', {class: 'muted'}, kdfMark(x.kdf))));
+  if (files.some(x => x.kdf && /^Argon2/.test(x.kdf.kind))) measureKdf();
   // at the top level the folders are rows too (first, like a file explorer): the vaults usually live in them
   const subFolders = F.folder ? [] : subs;
   const folderRows = subFolders.map(f => h('tr', {class: 'row folder', onclick: () => { pick(f); F.file = null; renderHome(); pane('list'); }},
     h('td', {class: 'tick'}), h('td', {class: 't'}, '📁 ', f.name),
     h('td', {class: 'muted'}, `${f.files.length} vault ${f.files.length === 1 ? 'file' : 'files'}`),
-    h('td', {}), h('td', {}), h('td', {})));
+    h('td', {}), h('td', {}), h('td', {}), h('td', {})));
   $('#flist').replaceChildren(
     h('div', {class: 'list-head'},
       h('div', {class: 'list-title'}, navBtn('☰ Library', 'tree'), h('span', {class: 'title', text: F.folder ? `📁 ${F.folder}` : 'Vaults'}),
@@ -1106,7 +1179,8 @@ function renderHome() {
       h('tr', {}, h('th', {class: 'tick'}, h('input', {type: 'checkbox', title: 'Tick all',
           checked: files.length > 0 && files.every(x => F.ticked.has(x.name)),
           onchange: ev => { for (const x of files) ev.target.checked ? F.ticked.add(x.name) : F.ticked.delete(x.name); renderHome(); }})),
-        h('th', {}, 'File'), h('th', {}, 'Owner'), h('th', {}, 'Size'), h('th', {}, 'Modified'), h('th', {}, 'Last unlock')), folderRows, rows)
+        h('th', {}, 'File'), h('th', {}, 'Owner'), h('th', {}, 'Size'), h('th', {}, 'Modified'), h('th', {}, 'Last unlock'),
+        h('th', {title: 'Key derivation: what each guess at the master password costs. The time is how long an unlock takes on this device; the dot compares the file with the template'}, 'KDF')), folderRows, rows)
       : h('div', {class: 'empty'}, 'No vault files in this folder yet.')));
   // right: the selected file
   const el = $('#fdetail');
@@ -1131,6 +1205,7 @@ function renderHome() {
     info('S3 location', v.path),
     info('Owner', v.owner || '—'), info('Size', size(v.size)), info('Modified', when(v.modified)),
     info('Last unlock', v.last_unlock ? `${v.last_unlock.ok ? 'succeeded' : 'failed'} · ${v.last_unlock.who} · ${when(v.last_unlock.at)}` : '—'),
+    h('div', {class: 'field'}, h('div', {class: 'k', text: 'Key derivation (KDF)'}), h('div', {class: 'v'}, h('span', {class: 'val', style: 'word-break:normal'}, kdfMark(v.kdf, true)))),
     h('div', {class: 'd-actions'},
       h('button', {class: 'btn', onclick: () => versionsDialog(v)}, '🕘 Versions'),
       h('button', {class: 'btn', onclick: moveFilesDialog}, '⇢ Move to…')),
@@ -1406,11 +1481,15 @@ function save() {
   saving = (async () => {
     do {
       saveAgain = false;
-      renderSaveState('saving …');
-      const bytes = await Vault.save(s.db);
+      renderSaveState(s.verify ? 'encrypting, then reading it back …' : 'saving …');
+      let bytes;
+      try {   // after a change of key derivation: nothing is uploaded unless the new file opens and reads the same
+        if (s.verify) await new Promise(r => setTimeout(r, 60));
+        bytes = s.verify ? await Vault.saveVerified(s.db) : await Vault.save(s.db);
+      } catch (e) { s.error = e.message; toast('Not saved, nothing uploaded: ' + e.message, true); return; }
       try {
         const r = await putVault(s.name, bytes, {'if-match': s.etag}, '', s.folder);
-        s.etag = r.etag; s.size = bytes.byteLength; s.saved = new Date(); s.error = null;
+        s.etag = r.etag; s.size = bytes.byteLength; s.saved = new Date(); s.error = null; s.verify = false;
       } catch (e) {
         if (e.status === 409) { s.conflict = bytes; renderVault(); }       // refused: never overwrite another save
         else { s.error = e.message; toast('Not saved: ' + e.message, true); }
@@ -1731,9 +1810,19 @@ async function cleanUp() {
   Vault.clearHistory(S.db); toast('Cleaned up'); changed();
 }
 async function applyTemplate() {
-  if (!(await confirmDlg(`Apply the template to ${S.name}?`, S.diff.map(d => `${d.what}: ${d.now} → ${d.template}`).join(' · ') +
-    '. History the template does not keep is removed.', 'Apply'))) return;
-  Vault.followTemplate(S.db, S.template); S.diff = []; toast('Template applied'); changed();
+  const s = S, kdf = s.diff.some(d => d.kdf);
+  if (!(await confirmDlg(`Apply the template to ${s.name}?`, s.diff.map(d => `${d.what}: ${d.now} → ${d.template}`).join(' · ') +
+    '. History the template does not keep is removed.' + (kdf ? ' The file is encrypted again with the same master key (the password and ' +
+    'key file do not change), then opened and compared before it is uploaded. This takes several seconds; the page does not respond meanwhile.' : ''), 'Apply'))) return;
+  if (kdf) {
+    renderSaveState('tuning the key derivation on this device …');
+    await new Promise(r => setTimeout(r, 60));   // let that line show: Argon2 holds the page
+    try { await Vault.hardenKdf(s.db, s.template); }
+    catch (e) { toast('Key derivation not changed: ' + e.message, true); renderSaveState(); return; }
+    if (S !== s) return;
+    s.verify = true;
+  }
+  Vault.followTemplate(s.db, s.template); s.diff = []; toast('Template applied'); changed();
 }
 
 async function deleteEntry(e) {

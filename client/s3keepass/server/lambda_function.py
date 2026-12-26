@@ -53,6 +53,7 @@ import hmac
 import json
 import os
 import re
+import struct
 import time
 import urllib.parse
 import urllib.request
@@ -376,7 +377,7 @@ def tree(event):
     """The top level (keepass/ itself, always listed) first, then every folder that holds a vault, by name."""
     by_folder = {MAIN: []}
     for f in _files(PREFIX):
-        f["owner"] = _owner(f["path"])
+        f["owner"], f["kdf"] = _owner_and_kdf(f["path"])
         f["last_unlock"] = (_records(f["path"], 1, action="unlock") or [None])[0]
         by_folder.setdefault(f["folder"], []).append(f)
     folders = [{"name": k, "path": PREFIX + (k + "/" if k else ""), "files": by_folder[k]}
@@ -405,6 +406,58 @@ def get_vault(event, folder, name):
             "headers": {"content-type": "application/octet-stream", "etag": o["ETag"],
                         "x-version-id": o.get("VersionId") or "", "x-backend": f"S3 get {key} · {len(body)} bytes",
                         "cache-control": "no-store"}}
+
+
+# A .kdbx file starts with a header that is not encrypted (it is what an unlock needs before it has the key): the
+# format version and how the master key is derived. Reading it tells how costly each guess at the master password
+# is, without the password and without touching the encrypted part.
+_KDBX_SIGNATURE = bytes.fromhex("03d9a29a67fb4bb5")
+_KDF_KINDS = {"ef636ddf8c29444b91f7a9a403e30a0c": "Argon2d", "9e298b1956db4773b23dfc3ec6f0a1e6": "Argon2id",
+              "c9d9f39a628a4460bf740d08c18a4fea": "AES-KDF", "7c02bb8279a74ac0927d114a00648238": "AES-KDF"}
+_HEADER_BYTES = 4096   # the header of a vault is a few hundred bytes
+
+
+def _kdf(head):
+    """{"version", "kind", "memory_mib", "iterations", "parallelism"} from the first bytes of a .kdbx file; None when
+    they are not a KDBX header this reads (the file list then shows nothing for it)."""
+    try:
+        if head[:8] != _KDBX_SIGNATURE:
+            return None
+        major = struct.unpack_from("<H", head, 10)[0]
+        pos, wide = 12, major >= 4                      # field: id (1 byte), size (4 bytes; KDBX 3: 2), data
+        while True:
+            fid, size = struct.unpack_from("<BI" if wide else "<BH", head, pos)
+            pos += 5 if wide else 3
+            data = head[pos:pos + size]
+            pos += size
+            if len(data) != size or fid == 0:
+                return None
+            if fid == 6 and not wide:                   # KDBX 3: AES-KDF, its rounds
+                return {"version": major, "kind": "AES-KDF", "memory_mib": 0,
+                        "iterations": struct.unpack("<Q", data)[0], "parallelism": 1}
+            if fid == 11 and wide:                      # KDBX 4: a dictionary of name -> typed value
+                found, p = {}, 2
+                while data[p] != 0:
+                    klen = struct.unpack_from("<i", data, p + 1)[0]
+                    name = data[p + 5:p + 5 + klen].decode()
+                    vlen = struct.unpack_from("<i", data, p + 5 + klen)[0]
+                    found[name] = data[p + 9 + klen:p + 9 + klen + vlen]
+                    p += 9 + klen + vlen
+                kind = _KDF_KINDS[found["$UUID"].hex()]
+                num = lambda k: int.from_bytes(found.get(k, b""), "little")   # noqa: E731
+                return {"version": major, "kind": kind, "memory_mib": num("M") // 1048576,
+                        "iterations": num("R") if kind == "AES-KDF" else num("I"), "parallelism": num("P") or 1}
+    except (struct.error, IndexError, KeyError, UnicodeDecodeError):
+        return None
+
+
+def _owner_and_kdf(key):
+    """For the file list, in one request: who created the vault, and its key derivation (the first bytes only)."""
+    try:
+        got = s3.get_object(Bucket=BUCKET, Key=key, Range=f"bytes=0-{_HEADER_BYTES - 1}")
+        return urllib.parse.unquote(got.get("Metadata", {}).get("owner", "")), _kdf(got["Body"].read())
+    except ClientError:
+        return "", None
 
 
 def _owner(key):

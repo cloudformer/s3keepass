@@ -221,6 +221,9 @@ dialog .note { color: var(--muted); font-size: 13px; margin-bottom: 4px; }
   word-break: break-all; min-height: 50px; display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .gen-out span { flex: 1; }
 .gen-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+.gen-sec { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 11px; font-weight: 700; letter-spacing: .05em;
+  text-transform: uppercase; color: var(--faint); }   /* a section title, centred on a rule */
+.gen-sec::before, .gen-sec::after { content: ''; flex: 1; border-top: 1px solid var(--line); }
 .custom-row { display: grid; grid-template-columns: 1fr 1.4fr auto auto; gap: 4px; margin-top: 4px; align-items: center; }
 .custom-row input[type=text], .custom-row input[type=password] { width: 100%; padding: 6px 8px; border: 1px solid var(--line2); border-radius: 6px; }
 .toast { position: fixed; left: 50%; bottom: 44px; transform: translateX(-50%); background: #111827; color: #f9fafb;
@@ -960,9 +963,11 @@ function generatorDialog(use) {
       h('button', {type: 'button', class: 'icon-btn', title: 'Copy', onclick: () => copy(out.textContent, 'Password')}, '⧉')),
     bits,
     h('div', {class: 'f'}, h('label', {}, 'Length'), h('div', {class: 'row-in'}, len, lenN)),
-    h('div', {class: 'gen-grid'}, cb('upper', 'A–Z'), cb('lower', 'a–z'), cb('digits', '0–9'), cb('symbols', '- _ . + = ^ ~ , ! @ # $'),
-      cb('more', '% & * ? : ; ( ) [ ] { } < > / |  (often refused)'),
-      cb('similar', 'no look-alikes (I l 1 O 0 o |)')));
+    h('div', {class: 'gen-sec'}, 'Basic'),
+    h('div', {class: 'gen-grid'}, cb('upper', 'A–Z'), cb('lower', 'a–z'), cb('digits', '0–9'), cb('symbols', '- _ . + = ^ ~ , ! @ # $')),
+    h('div', {class: 'gen-sec'}, 'Advanced'),
+    cb('more', '% & * ? : ; ( ) [ ] { } < > / |  (often refused)'),
+    cb('similar', 'no look-alikes (I l 1 O 0 o |)'));
   len.addEventListener('input', regen);
   for (const k in boxes) boxes[k].addEventListener('change', regen);
   regen();

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.15 — 2026-12-26
+
+UI only: the generator's options are in two titled sections, **Basic** (A–Z, a–z, 0–9, the usual symbols) and
+**Advanced** (the symbols that are often refused, no look-alikes). What is ticked and saved is unchanged.
+
 ## 0.1.14 — 2026-12-26
 
 UI only: **the generator's symbols are two sets.** `- _ . + = ^ ~ , ! @ # $` (on, as symbols were) and

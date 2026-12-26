@@ -7,6 +7,7 @@ on:
 jobs:
   publish:
     permissions:
+      contents: read    # the called workflow checks out this repo
       id-token: write   # the called workflow may publish with trusted publishing
     uses: cloudformer/redefine-aws-serverless-workflow/.github/workflows/reusable-publish.yml@main
     with:

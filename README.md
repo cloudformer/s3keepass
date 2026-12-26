@@ -113,12 +113,12 @@ device in use.
 
 | Level | Key derivation | Unlock on an Apple M4 |
 |---|---|---|
-| `basic` | Argon2id · 128 MiB · 9 rounds | about 1.2 s |
-| `standard` (default) | Argon2id · 128 MiB · 18 rounds | about 2.4 s |
-| `high` | Argon2id · 128 MiB · 44 rounds | about 6 s |
+| `basic` | Argon2id · 128 MiB · 9 rounds | about 0.9 s |
+| `standard` (default) | Argon2id · 128 MiB · 18 rounds | about 1.7 s |
+| `high` | Argon2id · 128 MiB · 44 rounds | about 4.3 s |
 
 The rounds are fixed, so a vault costs the same to guess whichever device made it; a slower device only takes
-longer to unlock it. The times were measured once, in the page's own Argon2 (WebAssembly), on an M4; an attacker's
+longer to unlock it. The times are what the page shows in a browser on an M4; an attacker's
 hardware is their own. A deployment changes the rounds or adds levels in Terraform:
 
 ```hcl

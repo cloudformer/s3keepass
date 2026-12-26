@@ -101,11 +101,11 @@ python3 -m pytest tests -q --docker down   # 同上，不管结果一律关掉
 
 | 档位 | 密钥派生 | 在 Apple M4 上解锁 |
 |---|---|---|
-| `basic` | Argon2id · 128 MiB · 9 轮 | 约 1.2 秒 |
-| `standard`（默认） | Argon2id · 128 MiB · 18 轮 | 约 2.4 秒 |
-| `high` | Argon2id · 128 MiB · 44 轮 | 约 6 秒 |
+| `basic` | Argon2id · 128 MiB · 9 轮 | 约 0.9 秒 |
+| `standard`（默认） | Argon2id · 128 MiB · 18 轮 | 约 1.7 秒 |
+| `high` | Argon2id · 128 MiB · 44 轮 | 约 4.3 秒 |
 
-轮数是固定的，所以无论哪台设备建的库，猜一次的代价都一样；慢的设备只是解锁更久。时间是在 M4 上用页面自己的 Argon2（WebAssembly）测的一次结果；攻击者用的是他自己的硬件。部署方在 Terraform 里改轮数或加档位：
+轮数是固定的，所以无论哪台设备建的库，猜一次的代价都一样；慢的设备只是解锁更久。时间是 M4 上浏览器里页面显示的值；攻击者用的是他自己的硬件。部署方在 Terraform 里改轮数或加档位：
 
 ```hcl
 custom_template = { kdf_levels = { standard = { iterations = 24 }, paranoid = { iterations = 100 } } }

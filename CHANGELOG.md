@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.14 — 2026-12-26
+
+UI only: **the generator's symbols are two sets.** `- _ . + = ^ ~ , ! @ # $` (on, as symbols were) and
+`% & * ? : ; ( ) [ ] { } < > / |` (off unless ticked): the second set breaks in shells, URLs and configuration
+files, so a generated password is usable where it is pasted. Existing passwords are untouched.
+
 ## 0.1.13 — 2026-12-25
 
 **Password health**, read from the vault each time it is shown; nothing is written to the `.kdbx` or kept in the

@@ -791,13 +791,14 @@ const confirmDlg = (title, note, ok = 'Delete') => ask(title, [], {note, ok, dan
 
 // ---------------- password generator ----------------
 const SETS = {upper: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', lower: 'abcdefghijklmnopqrstuvwxyz', digits: '0123456789',
-              symbols: '!#$%&*+-=?@^_~.,:;()[]{}<>/|'};
+              symbols: '-_.+=^~,!@#$',          // accepted almost everywhere
+              more: '%&*?:;()[]{}<>/|'};        // the rest: they break in shells, URLs and configuration files; off unless ticked
 const LOOKALIKE = /[Il1O0o|]/g;
 // the generator opens at GEN_LENGTH every time (a longer one is refused by some sites); the length chosen in the
 // dialog is for that password only. The character sets are remembered.
 const GEN_LENGTH = 20;
 function genOpts() {
-  const o = {upper: true, lower: true, digits: true, symbols: true, similar: true};
+  const o = {upper: true, lower: true, digits: true, symbols: true, more: false, similar: true};
   try { Object.assign(o, JSON.parse(store.get('gen') || '{}')); } catch (e) {}
   o.length = GEN_LENGTH;
   return o;
@@ -959,7 +960,8 @@ function generatorDialog(use) {
       h('button', {type: 'button', class: 'icon-btn', title: 'Copy', onclick: () => copy(out.textContent, 'Password')}, '⧉')),
     bits,
     h('div', {class: 'f'}, h('label', {}, 'Length'), h('div', {class: 'row-in'}, len, lenN)),
-    h('div', {class: 'gen-grid'}, cb('upper', 'A–Z'), cb('lower', 'a–z'), cb('digits', '0–9'), cb('symbols', '!#$%&*…'),
+    h('div', {class: 'gen-grid'}, cb('upper', 'A–Z'), cb('lower', 'a–z'), cb('digits', '0–9'), cb('symbols', '- _ . + = ^ ~ , ! @ # $'),
+      cb('more', '% & * ? : ; ( ) [ ] { } < > / |  (often refused)'),
       cb('similar', 'no look-alikes (I l 1 O 0 o |)')));
   len.addEventListener('input', regen);
   for (const k in boxes) boxes[k].addEventListener('change', regen);

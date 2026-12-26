@@ -169,8 +169,11 @@ tr.row.sel td { background: var(--accent-bg); color: var(--accent-text); }
 .hdot.good { background: var(--ok); }
 .hdot.warn { background: var(--warn-line); }
 .hdot.bad { background: var(--err); }
-.levels { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 4px; }
-.levels label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.levels { display: grid; gap: 6px; margin-top: 6px; }
+.levels label { display: grid; grid-template-columns: auto 84px 1fr; align-items: center; gap: 8px; cursor: pointer; font-weight: 400; color: var(--text); font-size: 13px; }
+.levels label b { font-weight: 600; }
+.kdf-now { display: grid; grid-template-columns: 108px 1fr; gap: 8px; margin-top: 12px; font-size: 13px; }
+.kdf-now b { font-weight: 600; color: var(--muted); }
 .health-sum { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 12px 0 10px; font-size: 13px; }
 .health-sum b { font-variant-numeric: tabular-nums; }
 .health-list { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
@@ -1133,31 +1136,29 @@ function measureKdf() {
 const levelName = id => id.charAt(0).toUpperCase() + id.slice(1);
 const levelLabel = l => `${levelName(l.id)} · ${l.kdf.iterations ? l.kdf.iterations + ' rounds' : l.kdf.unlock_ms / 1000 + ' s'}`;
 // radio buttons for the template's levels; .value = the one chosen
+// a key derivation as one line: what it is, and how long it takes on this device (when that is known)
+function kdfLine(k) {
+  const ms = Vault.kdfMs(k, kdfRate);
+  return /^Argon2/.test(k.kind) ? `${k.kind} · ${k.memory_mib} MiB · ${k.iterations} rounds` + (ms == null ? '' : ` · about ${(ms / 1000).toFixed(1)} s`)
+                                : `${k.kind} · ${k.iterations.toLocaleString()} rounds`;
+}
+// the template's levels, one per line with what each is; .value = the one chosen
 function levelPicker(template, chosen) {
   const name = 'lv' + Math.random().toString(36).slice(2), all = Vault.kdfLevels(template);
   const radios = all.map(l => h('input', {type: 'radio', name, value: l.id, checked: l.id === chosen}));
-  const here = l => { const ms = l.kdf.iterations ? Vault.kdfMs({kind: 'Argon2id', memory_mib: l.kdf.memory_mib, iterations: l.kdf.iterations}, kdfRate) : null;
-    return ms == null ? '' : ` (~${(ms / 1000).toFixed(1)} s here)`; };
-  return {el: h('div', {class: 'f'}, h('label', {}, 'Protection: what each guess at the master password costs (the same on every device)'),
-      h('div', {class: 'levels'}, all.map((l, i) => h('label', {}, radios[i], levelLabel(l) + here(l))))),
+  const what = l => l.kdf.iterations ? kdfLine({kind: 'Argon2id', memory_mib: l.kdf.memory_mib, iterations: l.kdf.iterations})
+                                     : `Argon2id · ${l.kdf.memory_mib} MiB · tuned to ${l.kdf.unlock_ms / 1000} s on this device`;
+  return {el: h('div', {class: 'levels'}, all.map((l, i) => h('label', {}, radios[i], h('b', {}, levelName(l.id)), h('span', {class: 'muted'}, what(l))))),
     get value() { return (radios.find(r => r.checked) || radios[0]).value; }};
 }
-// the selected file's details: its level, what encrypts it, how the master key is derived, how long that takes here
+// the selected file's details: what encrypts it, and its key derivation as it is now (changing it: 🛡 Protection, inside)
 function kdfFields(x, info) {
   const k = x.kdf;
-  if (!k) return [info('Protection', 'not a KDBX file this page reads')];
-  const T = Vault.forLevel(F.template, x.level), want = Vault.kdfLevels(F.template).find(l => l.id === T.level);
-  const level = Vault.kdfLevel(k, T, kdfRate), argon = /^Argon2/.test(k.kind), ms = Vault.kdfMs(k, kdfRate);
-  const verdict = level === 'good' ? 'as its level asks' : level === 'bad' ? 'weak: each guess at the master password is cheap' : 'below its level';
-  return [
-    h('div', {class: 'field'}, h('div', {class: 'k', text: 'Protection'}), h('div', {class: 'v'}, h('span', {class: 'val', style: 'word-break:normal'},
-      h('span', {class: 'hdot ' + level}), `${levelLabel(want)}${x.level ? '' : ' (none chosen)'} · ${verdict}`))),
-    info('Encryption', `${k.cipher || 'unknown cipher'} · KDBX ${k.version}`),
-    info('Key derivation', argon ? `${k.kind} · ${k.memory_mib} MiB · ${k.iterations} rounds · ${k.parallelism} ${k.parallelism === 1 ? 'thread' : 'threads'}`
-                                 : `${k.kind} · ${k.iterations.toLocaleString()} rounds · no memory cost`),
-    argon ? info('Unlock time', ms == null ? 'measuring …' : `about ${(ms / 1000).toFixed(1)} s on this device`) : null,
-    level === 'good' ? null : h('div', {class: 'field'}, h('div', {class: 'v'}, h('span', {class: 'val muted', style: 'word-break:normal'}, 'To bring it up: 🔓 Open, then 🛡 Protection.'))),
-  ].filter(Boolean);
+  if (!k) return [];
+  const level = Vault.kdfLevel(k, Vault.forLevel(F.template, x.level), kdfRate);
+  return [info('Encryption', k.cipher || `KDBX ${k.version}`),
+    h('div', {class: 'field'}, h('div', {class: 'k', text: 'KDF'}), h('div', {class: 'v'}, h('span', {class: 'val', style: 'word-break:normal'},
+      h('span', {class: 'hdot ' + level}), kdfLine(k))))];
 }
 // x: a file of the list ({kdf, level}); the dot compares its key derivation with the level chosen for it
 function kdfMark(x, long) {
@@ -1387,7 +1388,7 @@ async function newVault() {
     {name: 'pw', label: 'Master password', type: 'password', required: true, generate: true, meter: true, autocomplete: 'new-password'},
     {name: 'pw2', label: 'Repeat master password', type: 'password', required: true, autocomplete: 'new-password'},
     {name: 'key', label: 'Key file', type: 'keyfile', hint: KEYFILE_HINT, generate: () => $('dialog[open] input').value.trim()},
-    {el: levels.el}],
+    {el: h('div', {class: 'f'}, h('label', {}, 'Protection'), levels.el)}],
     {ok: 'Create', busy: 'Encrypting …', done: 'Created', note: 'The master password never leaves this browser. ' +
        'There is no recovery: if you forget it, the vault cannot be opened.',
      validate: async v => {
@@ -1899,12 +1900,12 @@ async function protect(level) {
   return true;
 }
 async function protectionDialog() {
-  const s = S, k = Vault.kdfInfo(s.db), ms = Vault.kdfMs(k, kdfRate), levels = levelPicker(s.template, Vault.forLevel(s.template, s.level).level);
+  const s = S, k = Vault.kdfInfo(s.db), cur = Vault.forLevel(s.template, s.level);
+  const levels = levelPicker(s.template, cur.level);
   const r = await ask(`Protection of ${s.name}.kdbx`, [
-    {el: h('div', {class: 'f'}, h('label', {}, 'Now'), h('div', {}, Vault.kdfText(k) + (ms == null ? '' : ` · about ${(ms / 1000).toFixed(1)} s to unlock on this device`)))},
+    {el: h('div', {class: 'kdf-now'}, h('b', {}, 'Now'), h('span', {}, h('span', {class: 'hdot ' + Vault.kdfLevel(k, cur, kdfRate)}), kdfLine(k)))},
     {el: levels.el}],
-    {ok: 'Apply', note: 'The file is encrypted again with the same master key (the password and key file do not change), then opened and ' +
-      'compared before it is uploaded. The earlier file stays in Versions. This takes several seconds; the page does not respond meanwhile.'});
+    {ok: 'Apply', note: 'The master password and key file stay the same. The earlier file stays in Versions.'});
   if (!r || S !== s) return;
   if (!(await protect(levels.value))) return;
   s.diff = Vault.templateDiff(s.db, Vault.forLevel(s.template, s.level), null);

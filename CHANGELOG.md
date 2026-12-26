@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.18 — 2026-12-26
+
+UI only: **the key derivation reads as plain facts.** A file's details have two lines, `Encryption` (AES-256) and
+`KDF` (`Argon2id · 128 MiB · 18 rounds · about 2.4 s`, with its dot). 🛡 Protection shows the same line for the
+vault as it is now, and under it each level with what it is (`Standard  Argon2id · 128 MiB · 18 rounds · about
+2.4 s`), to choose from. The times are this device's.
+
 ## 0.1.17 — 2026-12-26
 
 **Protection levels: what each guess at a vault's master password costs, chosen per vault and the same on every device.**

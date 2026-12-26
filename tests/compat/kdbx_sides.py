@@ -153,9 +153,9 @@ class Ours:
             json.dump(data, fh, ensure_ascii=False)
         return self.box.box(name)
 
-    def create(self, f, password, tree, key=None, template=None):
+    def create(self, f, password, tree, key=None, template=None, level=None):
         self.node("create", f, password, self._json(tree), *(["--key", key] if key else []),
-                  *(["--template", self._json(template)] if template else []))
+                  *(["--template", self._json(template)] if template else []), *(["--level", level] if level else []))
 
     def tree(self, f, password, key=None):
         return norm(self.node("dump", f, password, *(["--key", key] if key else [])))
@@ -166,8 +166,9 @@ class Ours:
     def edit(self, f, password, ops, out, key=None):
         self.node("edit", f, password, self._json(ops), out, *(["--key", key] if key else []))
 
-    def info(self, f, password):
-        return self.node("info", f, password)
+    def info(self, f, password, template=None, level=None):
+        return self.node("info", f, password, *(["--template", self._json(template)] if template else []),
+                         *(["--level", level] if level else []))
 
 
 def norm(tree):

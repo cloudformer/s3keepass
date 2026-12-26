@@ -487,7 +487,7 @@ def kdbx4_header(kind_hex, **numbers):
         entries += bytes([code]) + struct.pack("<i", len(name)) + name.encode() + struct.pack("<i", struct.calcsize(fmt)) + struct.pack(fmt, value)
     kdf = b"\x00\x01" + entries + b"\x00"
     field = lambda fid, data: bytes([fid]) + struct.pack("<I", len(data)) + data   # noqa: E731
-    return (bytes.fromhex("03d9a29a67fb4bb5") + struct.pack("<HH", 1, 4) + field(2, b"\x31" * 16) + field(11, kdf)
+    return (bytes.fromhex("03d9a29a67fb4bb5") + struct.pack("<HH", 1, 4) + field(2, bytes.fromhex("31c1f2e6bf714350be5805216afc5aff")) + field(11, kdf)
             + field(0, b"\r\n\r\n") + b"ciphertext" * 500)
 
 
@@ -499,14 +499,14 @@ def test_the_file_list_shows_each_vaults_key_derivation(fake_s3):
     create("strong", kdbx4_header(ARGON2ID, M=(5, "<Q", 128 << 20), I=(5, "<Q", 14), P=(4, "<I", 2)))
     create("lighter", kdbx4_header(ARGON2D, M=(5, "<Q", 64 << 20), I=(5, "<Q", 10), P=(4, "<I", 2)))
     create("aes", kdbx4_header(AES, R=(5, "<Q", 60000)))
-    create("old", bytes.fromhex("03d9a29a67fb4bb5") + struct.pack("<HH", 1, 3) + bytes([2]) + struct.pack("<H", 16) + b"\x31" * 16
+    create("old", bytes.fromhex("03d9a29a67fb4bb5") + struct.pack("<HH", 1, 3) + bytes([2]) + struct.pack("<H", 16) + bytes.fromhex("d6038a2b8b6f4cb5a524339a31dbb59a")
            + bytes([6]) + struct.pack("<H", 8) + struct.pack("<Q", 6000) + b"rest")
     create("unreadable")                       # the signature, then nothing a header holds
     files = {f["name"]: f["kdf"] for f in call("GET", "/api/tree")[1]["folders"][0]["files"]}
-    assert files["strong"] == {"version": 4, "kind": "Argon2id", "memory_mib": 128, "iterations": 14, "parallelism": 2}
-    assert files["lighter"] == {"version": 4, "kind": "Argon2d", "memory_mib": 64, "iterations": 10, "parallelism": 2}
-    assert files["aes"] == {"version": 4, "kind": "AES-KDF", "memory_mib": 0, "iterations": 60000, "parallelism": 1}
-    assert files["old"] == {"version": 3, "kind": "AES-KDF", "memory_mib": 0, "iterations": 6000, "parallelism": 1}
+    assert files["strong"] == {"version": 4, "cipher": "AES-256", "kind": "Argon2id", "memory_mib": 128, "iterations": 14, "parallelism": 2}
+    assert files["lighter"] == {"version": 4, "cipher": "AES-256", "kind": "Argon2d", "memory_mib": 64, "iterations": 10, "parallelism": 2}
+    assert files["aes"] == {"version": 4, "cipher": "AES-256", "kind": "AES-KDF", "memory_mib": 0, "iterations": 60000, "parallelism": 1}
+    assert files["old"] == {"version": 3, "cipher": "ChaCha20", "kind": "AES-KDF", "memory_mib": 0, "iterations": 6000, "parallelism": 1}
     assert files["unreadable"] is None
 
 
@@ -520,6 +520,27 @@ def test_the_header_is_all_the_file_list_reads(fake_s3, monkeypatch):
     monkeypatch.setattr(fake_s3, "get_object", spy)
     assert call("GET", "/api/tree")[1]["folders"][0]["files"][0]["owner"] == "admin"
     assert "bytes=0-4095" in asked
+
+
+def test_a_vault_keeps_the_protection_level_it_was_saved_with(fake_s3):
+    """X-Kdf-Level on a save is kept as the file's metadata, shown in the file list, kept by later saves and a move."""
+    level = lambda: call("GET", "/api/tree")[1]["folders"][0]["files"][0]["level"]   # noqa: E731
+    status, out, _ = call("PUT", vault("库1"), KDBX, headers={"if-none-match": "*", "x-kdf-level": "high"})
+    assert status == 201 and level() == "high"
+    etag = call("PUT", vault("库1"), KDBX + b"2", headers={"if-match": out["etag"]})[1]["etag"]      # a save that says nothing
+    assert level() == "high" and fake_s3._current("keepass/库1.kdbx")["meta"]["owner"] == "admin"
+    etag = call("PUT", vault("库1"), KDBX + b"3", headers={"if-match": etag, "x-kdf-level": "basic"})[1]["etag"]
+    assert level() == "basic"
+    assert call("PUT", vault("库1"), KDBX, headers={"if-match": etag, "x-kdf-level": "No Such/Level"})[0] == 400
+    assert level() == "basic"
+    create("plain")
+    files = {f["name"]: f["level"] for f in call("GET", "/api/tree")[1]["folders"][0]["files"]}
+    assert files == {"plain": "", "库1": "basic"}                                   # none chosen: the page reads it as standard
+
+
+def test_the_template_names_its_protection_levels(fake_s3):
+    levels = call("GET", "/api/template")[1]["template"]["kdf_levels"]
+    assert {k: v["iterations"] for k, v in levels.items()} == {"basic": 9, "standard": 18, "high": 44}
 
 
 # ---- task 3: owner = who created the vault (http_auth: the user; cloudflare_auth: the email) ----
@@ -627,7 +648,8 @@ def test_size_limit_is_4_5_mb(fake_s3):
 
 # ---- the new-vault template: base_template.json in the package, the deployment's custom template on top ----
 
-BASE = {"kdf": {"memory_mib": 128, "parallelism": 2, "unlock_ms": 2000}, "cipher": "aes256", "groups": [], "fields": [],
+BASE = {"kdf": {"memory_mib": 128, "parallelism": 2, "unlock_ms": 2000},
+        "kdf_levels": {"basic": {"iterations": 9}, "standard": {"iterations": 18}, "high": {"iterations": 44}}, "cipher": "aes256", "groups": [], "fields": [],
         "history_max_items": 0, "recycle_bin": False}
 
 
@@ -646,6 +668,14 @@ def test_a_custom_template_overrides_field_by_field(fake_s3):
     status, out, _ = call("GET", "/api/template")
     assert status == 200 and out["source"] == "base+s3:config/custom_template.json"
     assert out["template"] == dict(BASE, kdf={"memory_mib": 128, "parallelism": 2, "unlock_ms": 3000}, recycle_bin=True)
+
+
+def test_a_custom_template_changes_and_adds_protection_levels(fake_s3):
+    """kdf_levels is merged by name: the levels the deployment sets change or are added, the others stay."""
+    fake_s3.put_object(Bucket="b", Key="config/custom_template.json",
+                       Body=json.dumps({"kdf_levels": {"standard": {"iterations": 24}, "paranoid": {"iterations": 100}}}).encode())
+    assert call("GET", "/api/template")[1]["template"]["kdf_levels"] == {
+        "basic": {"iterations": 9}, "standard": {"iterations": 24}, "high": {"iterations": 44}, "paranoid": {"iterations": 100}}
 
 
 def test_a_broken_custom_template_says_what_to_do(fake_s3):

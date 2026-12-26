@@ -105,6 +105,29 @@ python3 -m pytest tests -q --docker down   # the same, then stops it whatever th
 | **Portability** | a vault is a standard KDBX 4 file; download it and KeePassXC opens it (`tests/compat/`) |
 | **Availability** | Lambda and S3 are regional, multi-AZ services: no instance to fail, no maintenance window |
 
+## Protection levels
+
+What one guess at a vault's master password costs. Each vault has a level, chosen when it is created and changed
+inside it (🛡 Protection); the file list shows a dot (the file against its level) and how long an unlock takes on the
+device in use.
+
+| Level | Key derivation | Unlock on an Apple M4 |
+|---|---|---|
+| `basic` | Argon2id · 128 MiB · 9 rounds | about 1.2 s |
+| `standard` (default) | Argon2id · 128 MiB · 18 rounds | about 2.4 s |
+| `high` | Argon2id · 128 MiB · 44 rounds | about 6 s |
+
+The rounds are fixed, so a vault costs the same to guess whichever device made it; a slower device only takes
+longer to unlock it. The times were measured once, in the page's own Argon2 (WebAssembly), on an M4; an attacker's
+hardware is their own. A deployment changes the rounds or adds levels in Terraform:
+
+```hcl
+custom_template = { kdf_levels = { standard = { iterations = 24 }, paranoid = { iterations = 100 } } }
+```
+
+Vaults below their level then show amber and are brought up from 🛡 Protection: encrypted again with the same master
+key, opened and compared, then uploaded.
+
 ## Who this is for
 
 One person or a family who wants KeePass's model (your file, your password, no vendor) without carrying the file

@@ -1,5 +1,10 @@
 {
   "kdf": { "memory_mib": 128, "parallelism": 2, "unlock_ms": 2000 },
+  "kdf_levels": {
+    "basic":    { "iterations": 9 },
+    "standard": { "iterations": 18 },
+    "high":     { "iterations": 44 }
+  },
   "cipher": "aes256",
   "groups": [],
   "fields": [],

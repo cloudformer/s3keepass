@@ -351,3 +351,18 @@ def test_weak_vault_brought_to_the_template(kx, ours, box, weak, version):
     assert now["level"] == "good" and now["version"] == 4 and now["kdf"] == "Argon2id"
     assert header_kdf(kx, box.box("strong.kdbx")) == now["kdf_info"]
 
+
+def test_protection_levels(kx, ours, box):
+    """Security | a vault is created at one of the template's protection levels and moved to another | basic (9 passes) → high (44): the passes are the level's on any device, same memory, same content, KeePassXC opens both"""
+    with open(os.path.join(os.path.dirname(__file__), "..", "..", "client", "s3keepass", "server", "base_template.json"), encoding="utf-8") as fh:
+        template = json.load(fh)
+    assert sorted(template["kdf_levels"]) == ["basic", "high", "standard"]
+    f, out = box.box("库1.kdbx"), box.box("high.kdbx")
+    ours.create(f, PW, TREE, template=template, level="basic")
+    basic, before = ours.info(f, PW, template, "basic"), kx.tree(f, PW)
+    ours.edit(f, PW, [["protect", template, "high"]], out)
+    high = ours.info(out, PW, template, "high")
+    assert kx.tree(out, PW) == ours.tree(out, PW) == before
+    assert basic["level"] == high["level"] == "good" and basic["memory"] == high["memory"] == 128 * 1024 * 1024
+    assert (basic["iterations"], high["iterations"]) == (9, 44)
+    assert ours.info(f, PW, template, "high")["level"] == "warn"          # a basic vault is below the high level

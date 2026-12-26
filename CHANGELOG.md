@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.1.17 — 2026-12-26
+
+**Protection levels: what each guess at a vault's master password costs, chosen per vault and the same on every device.**
+
+- The template names the levels (`kdf_levels`): the base has `basic` 9, `standard` 18 and `high` 44 Argon2id passes
+  at 128 MiB (about 1.2 s, 2.4 s and 6 s to unlock on an Apple M4). The passes are fixed, no longer tuned on the
+  device that makes the vault: a vault made on a phone is as costly to guess as one made on a desktop, and the
+  phone takes longer to unlock it. A deployment changes or adds levels in `custom_template`. A template without
+  `iterations` is tuned to `unlock_ms` as before (never under 1 s).
+- **New vault** asks for the level (Standard unless chosen). Inside a vault, 🛡 **Protection** changes the level or
+  sets the same one again — for any vault, a good one too. The file is encrypted again with the same master key,
+  opened and compared, and only then uploaded; the level's name is kept with the file (S3 metadata, `X-Kdf-Level`
+  on the save), so the file list knows it without unlocking.
+- The **KDF** column reads `~2.4 s` (this device's time, now measured at the template's own memory; it read low
+  before), and its dot compares the file with its own level: Argon2id, at least the level's memory and passes. A
+  vault with no level chosen (made before this release, or uploaded) is read as standard. The file's details list
+  the level, the cipher, the key derivation with its memory and rounds, and the unlock time.
+
 ## 0.1.16 — 2026-12-26
 
 **How well each vault file resists guessing its master password (its key derivation, KDF), shown and fixable.**

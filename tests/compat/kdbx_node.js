@@ -12,14 +12,15 @@
 //   node kdbx_node.js code   <otpauth uri> <unix seconds>          its TOTP code at that time
 //   node kdbx_node.js totp   <in.kdbx>  <password> <entry path> <unix seconds>   an entry's TOTP code, as the UI shows it
 //   --key <file> (any command that opens or creates a vault): the key file next to the password
-//   --template <file.json> (create): the new-vault template, as the UI gets it from /api/template
+//   --template <file.json> (create, info): the new-vault template, as the UI gets it from /api/template
+//   --level <name> (with --template): the protection level chosen, a name in the template's kdf_levels
 //
 // tree.json: {"groups": [{"name", "groups": [...], "entries": [...]}], "entries": [{title, username, password,
 // url, notes, tags, custom: [{name, value, protected}]}]}. ops.json: [["addGroup", "A/B"], ["renameGroup",
 // "A/B", "C"], ["removeGroup", "A"], ["addEntry", "A", {...}], ["editEntry", "A/title", {...}],
 // ["removeEntry", "A/title"], ["moveEntries", ["A/title", ...], "B"], ["moveGroup", "A", "B"], ["clearHistory"], ["setMasterKey", "new password", "<key file or null>"], ["hardenKdf", <template>] (the UI's "Apply the
 // template" for the key derivation; the file is then saved as the UI saves it: read back and compared first)]. To make the
-// weak files that step is for: ["aesKdf"] (AES-KDF in KDBX 4), ["kdbx3"] (the old format). Paths are below the root group, "" is the root.
+// weak files that step is for: ["aesKdf"] (AES-KDF in KDBX 4), ["kdbx3"] (the old format). ["protect", <template>, "<level>"]: 🛡 Protection. Paths are below the root group, "" is the root.
 // Exit 2 with {"error": "InvalidKey"} when the password (or a key file) does not open the vault.
 'use strict';
 const fs = require('fs');
@@ -88,7 +89,9 @@ async function main() {
   const argv = process.argv.slice(2), k = argv.indexOf('--key');
   const key = k < 0 ? null : read(argv.splice(k, 2)[1]);
   const t = argv.indexOf('--template');
-  const template = t < 0 ? undefined : JSON.parse(fs.readFileSync(argv.splice(t, 2)[1], 'utf8'));
+  const base = t < 0 ? undefined : JSON.parse(fs.readFileSync(argv.splice(t, 2)[1], 'utf8'));
+  const l = argv.indexOf('--level'), level = l < 0 ? null : argv.splice(l, 2)[1];
+  const template = level ? Vault.forLevel(base, level) : base;
   const [cmd, file, password, arg, out] = argv;
   if (cmd === 'keyfile') {
     fs.writeFileSync(file, Buffer.from(await Vault.newKeyFile()));
@@ -136,6 +139,7 @@ async function main() {
       else if (op === 'moveGroup') Vault.moveGroup(db, find(db, p), find(db, x));
       else if (op === 'setMasterKey') await Vault.setMasterKey(db, p, x ? read(x) : null);
       else if (op === 'hardenKdf') { await Vault.hardenKdf(db, p); hardened = true; }
+      else if (op === 'protect') { await Vault.hardenKdf(db, Vault.forLevel(p, x)); hardened = true; }   // 🛡 Protection: p = the template, x = the level
       else if (op === 'aesKdf') db.setKdf(kdbxweb.Consts.KdfId.Aes);
       else if (op === 'kdbx3') db.setVersion(3);
       else throw new Error(`unknown op ${op}`);

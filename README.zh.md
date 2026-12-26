@@ -95,6 +95,24 @@ python3 -m pytest tests -q --docker down   # 同上，不管结果一律关掉
 | **可携带** | 库就是标准 KDBX 4 文件，下载下来 KeePassXC 就能打开（`tests/compat/`） |
 | **可用性** | Lambda 和 S3 是区域级、天然多 AZ 的服务：没有实例会挂，没有维护窗口 |
 
+## 保护档位
+
+猜一次主密码要付出多少。每个库有一个档位，新建时选，进库后在 🛡 Protection 里改；文件列表显示一个圆点（文件是否达到它的档位）和在当前设备上解锁要多久。
+
+| 档位 | 密钥派生 | 在 Apple M4 上解锁 |
+|---|---|---|
+| `basic` | Argon2id · 128 MiB · 9 轮 | 约 1.2 秒 |
+| `standard`（默认） | Argon2id · 128 MiB · 18 轮 | 约 2.4 秒 |
+| `high` | Argon2id · 128 MiB · 44 轮 | 约 6 秒 |
+
+轮数是固定的，所以无论哪台设备建的库，猜一次的代价都一样；慢的设备只是解锁更久。时间是在 M4 上用页面自己的 Argon2（WebAssembly）测的一次结果；攻击者用的是他自己的硬件。部署方在 Terraform 里改轮数或加档位：
+
+```hcl
+custom_template = { kdf_levels = { standard = { iterations = 24 }, paranoid = { iterations = 100 } } }
+```
+
+低于自己档位的库随即显示黄色，在 🛡 Protection 里拉齐：用同一把主密钥重新加密，打开比对，再上传。
+
 ## 适合谁
 
 想要 KeePass 那套（自己的文件、自己的密码、不靠厂商）、又不想随身带文件、已经有 AWS 账号的个人或家庭。不适合：

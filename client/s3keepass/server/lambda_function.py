@@ -22,7 +22,9 @@ Sign-in: two methods, each on or off; a request passes when any method that is o
     GET    /api/vaults                        the main folder's vaults (keepass/<name>.kdbx)
     GET    /api/vaults/<name>[?version=<id>]  the encrypted file (ETag header); an older version with ?version
     PUT    /api/vaults/<name>[?action=upload] save: If-Match <etag> (update; changed meanwhile = 409) or
-                                              If-None-Match * (create / upload; the name exists = 412)
+                                              If-None-Match * (create / upload; the name exists = 412).
+                                              X-Kdf-Level: <name> records the protection level the file was encrypted
+                                              for (kept as S3 metadata, shown in the file list)
     DELETE /api/vaults/<name>                 If-Match <etag> required; the bucket keeps old versions
     GET    /api/vaults/<name>/versions        the file's S3 versions, newest first
     /api/files/<folder>/<name>[/versions]     the same, in a sub-folder (keepass/<folder>/<name>.kdbx)
@@ -104,6 +106,8 @@ PAGE_HEADERS = {"content-security-policy": CSP, "x-content-type-options": "nosni
 NAME = re.compile(r"\w(?:[\w .()-]{0,62}[\w.()-])?")
 # a folder name (shared, frank, frank@example.com …): no "/", no space, not starting with "."
 FOLDER = re.compile(r"\w[\w@.+-]{0,127}")
+# a protection level's name (a key of the template's kdf_levels: basic, standard, high …)
+LEVEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 
 s3 = boto3.client("s3")
 
@@ -377,7 +381,7 @@ def tree(event):
     """The top level (keepass/ itself, always listed) first, then every folder that holds a vault, by name."""
     by_folder = {MAIN: []}
     for f in _files(PREFIX):
-        f["owner"], f["kdf"] = _owner_and_kdf(f["path"])
+        f["owner"], f["level"], f["kdf"] = _facts(f["path"])
         f["last_unlock"] = (_records(f["path"], 1, action="unlock") or [None])[0]
         by_folder.setdefault(f["folder"], []).append(f)
     folders = [{"name": k, "path": PREFIX + (k + "/" if k else ""), "files": by_folder[k]}
@@ -414,17 +418,19 @@ def get_vault(event, folder, name):
 _KDBX_SIGNATURE = bytes.fromhex("03d9a29a67fb4bb5")
 _KDF_KINDS = {"ef636ddf8c29444b91f7a9a403e30a0c": "Argon2d", "9e298b1956db4773b23dfc3ec6f0a1e6": "Argon2id",
               "c9d9f39a628a4460bf740d08c18a4fea": "AES-KDF", "7c02bb8279a74ac0927d114a00648238": "AES-KDF"}
+_CIPHERS = {"31c1f2e6bf714350be5805216afc5aff": "AES-256", "d6038a2b8b6f4cb5a524339a31dbb59a": "ChaCha20",
+            "ad68f29f576f4bb9a36ad47af965346c": "Twofish"}
 _HEADER_BYTES = 4096   # the header of a vault is a few hundred bytes
 
 
 def _kdf(head):
-    """{"version", "kind", "memory_mib", "iterations", "parallelism"} from the first bytes of a .kdbx file; None when
+    """{"version", "cipher", "kind", "memory_mib", "iterations", "parallelism"} from the first bytes of a .kdbx file; None when
     they are not a KDBX header this reads (the file list then shows nothing for it)."""
     try:
         if head[:8] != _KDBX_SIGNATURE:
             return None
         major = struct.unpack_from("<H", head, 10)[0]
-        pos, wide = 12, major >= 4                      # field: id (1 byte), size (4 bytes; KDBX 3: 2), data
+        pos, wide, cipher = 12, major >= 4, ""          # field: id (1 byte), size (4 bytes; KDBX 3: 2), data
         while True:
             fid, size = struct.unpack_from("<BI" if wide else "<BH", head, pos)
             pos += 5 if wide else 3
@@ -432,8 +438,10 @@ def _kdf(head):
             pos += size
             if len(data) != size or fid == 0:
                 return None
+            if fid == 2:                                # what encrypts the content (it comes before the key derivation)
+                cipher = _CIPHERS.get(data.hex(), "")
             if fid == 6 and not wide:                   # KDBX 3: AES-KDF, its rounds
-                return {"version": major, "kind": "AES-KDF", "memory_mib": 0,
+                return {"version": major, "cipher": cipher, "kind": "AES-KDF", "memory_mib": 0,
                         "iterations": struct.unpack("<Q", data)[0], "parallelism": 1}
             if fid == 11 and wide:                      # KDBX 4: a dictionary of name -> typed value
                 found, p = {}, 2
@@ -445,19 +453,29 @@ def _kdf(head):
                     p += 9 + klen + vlen
                 kind = _KDF_KINDS[found["$UUID"].hex()]
                 num = lambda k: int.from_bytes(found.get(k, b""), "little")   # noqa: E731
-                return {"version": major, "kind": kind, "memory_mib": num("M") // 1048576,
+                return {"version": major, "cipher": cipher, "kind": kind, "memory_mib": num("M") // 1048576,
                         "iterations": num("R") if kind == "AES-KDF" else num("I"), "parallelism": num("P") or 1}
     except (struct.error, IndexError, KeyError, UnicodeDecodeError):
         return None
 
 
-def _owner_and_kdf(key):
-    """For the file list, in one request: who created the vault, and its key derivation (the first bytes only)."""
+def _facts(key):
+    """For the file list, in one request: who created the vault, the protection level chosen for it ("" = none
+    chosen), and its key derivation (the first bytes only)."""
     try:
         got = s3.get_object(Bucket=BUCKET, Key=key, Range=f"bytes=0-{_HEADER_BYTES - 1}")
-        return urllib.parse.unquote(got.get("Metadata", {}).get("owner", "")), _kdf(got["Body"].read())
+        meta = got.get("Metadata", {})
+        return urllib.parse.unquote(meta.get("owner", "")), meta.get("level", ""), _kdf(got["Body"].read())
     except ClientError:
-        return "", None
+        return "", "", None
+
+
+def _meta(key):
+    """The vault's own S3 metadata (owner, level), {} when it has none or the file is gone."""
+    try:
+        return dict(s3.head_object(Bucket=BUCKET, Key=key).get("Metadata", {}))
+    except ClientError:
+        return {}
 
 
 def _owner(key):
@@ -555,11 +573,19 @@ def put_vault(event, folder, name):
                                    "an unconditional save could overwrite another tab's or device's change")
     data = _bytes(event)
     cond = {"IfMatch": if_match} if if_match else {"IfNoneMatch": "*"}
-    # owner: whoever created it; a save keeps it (S3 metadata is ASCII, so it is stored percent-encoded)
-    owner = (_owner(key) if if_match else "") or event["identity"]
+    # owner: whoever created it; a save keeps it (S3 metadata is ASCII, so it is stored percent-encoded).
+    # level: the protection level the browser says the file was encrypted for (X-Kdf-Level, a name from the
+    # template's kdf_levels); a save without it keeps the one there is. It is a label for the file list, not a secret.
+    level = _header(event, "x-kdf-level")
+    if level and not LEVEL.fullmatch(level):
+        raise BadRequest("X-Kdf-Level: a level's name, e.g. standard")
+    meta = _meta(key) if if_match else {}
+    meta["owner"] = meta.get("owner") or urllib.parse.quote(event["identity"])
+    if level:
+        meta["level"] = level
     try:
         r = s3.put_object(Bucket=BUCKET, Key=key, Body=data, ContentType="application/octet-stream",
-                          ServerSideEncryption="AES256", Metadata={"owner": urllib.parse.quote(owner)}, **cond)
+                          ServerSideEncryption="AES256", Metadata=meta, **cond)
     except ClientError as e:
         if _code(e) in ("PreconditionFailed", "ConditionalRequestConflict", "412", "409"):
             if not if_match:

@@ -99,7 +99,7 @@ python3 -m pytest tests -q --docker down   # the same, then stops it whatever th
 
 | | How |
 |---|---|
-| **Confidentiality** | the master password and decrypted entries exist only in the browser tab; the Lambda and S3 see KDBX ciphertext (and S3 adds SSE-KMS). A strict Content-Security-Policy runs only this page's scripts, so text inside a vault can never run as code. Pinned by `test_server.py` and `tests/compat/` |
+| **Confidentiality** | the master password and decrypted entries exist only in the browser tab; the Lambda and S3 see KDBX ciphertext (and S3 adds SSE-KMS). A strict Content-Security-Policy runs only this page's scripts, so text inside a vault can never run as code. Pinned by `test_server.py` and `tests/compat/`. One opt-in exception, off by default: with `hibp_audit` on, **Check breaches** sends the first 5 hex digits of each password's SHA-1 through the Lambda to Have I Been Pwned (k-anonymity; hundreds of leaked hashes share them) and matches in the browser (`test_breach_check_*`) |
 | **No lost update** | a save is `PUT If-Match <the ETag this tab opened>`; if another tab or device saved first the save is refused (412), the UI says so and offers your copy as a download. Unconditional saves are refused (428). `test_stale_save_is_refused_never_overwritten` |
 | **Durability** | a save returns only after S3 stored it (11 nines); every save is a new object version, so a bad save or a delete is undone from the Versions dialog |
 | **Portability** | a vault is a standard KDBX 4 file; download it and KeePassXC opens it (`tests/compat/`) |

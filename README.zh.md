@@ -89,7 +89,7 @@ python3 -m pytest tests -q --docker down   # 同上，不管结果一律关掉
 
 | | 靠什么 |
 |---|---|
-| **机密性** | 主密码和解密后的条目只存在于浏览器标签页里；Lambda 和 S3 只见到 KDBX 密文（S3 再加一层 SSE-KMS）。严格的 Content-Security-Policy 只允许本页自己的脚本运行，库里的文字永远不会被当成代码执行。由 `test_server.py` 和 `tests/compat/` 固定 |
+| **机密性** | 主密码和解密后的条目只存在于浏览器标签页里；Lambda 和 S3 只见到 KDBX 密文（S3 再加一层 SSE-KMS）。严格的 Content-Security-Policy 只允许本页自己的脚本运行，库里的文字永远不会被当成代码执行。由 `test_server.py` 和 `tests/compat/` 固定。唯一的例外需要主动打开、默认关闭：`hibp_audit` 打开后，**Check breaches** 把每个密码 SHA-1 的前 5 位十六进制经 Lambda 发给 Have I Been Pwned（k-匿名：几百个泄露哈希共用这 5 位），比对在浏览器里完成（`test_breach_check_*`） |
 | **不丢更新** | 保存是 `PUT If-Match <本标签页打开时的 ETag>`；别的标签页或设备先存了，这次保存被拒（412），网页提示并提供下载你这份；不带条件的保存直接拒绝（428）。`test_stale_save_is_refused_never_overwritten` |
 | **持久性** | S3 存好才返回（11 个 9）；每次保存都是新版本，存坏了或删错了，在“版本”对话框里恢复 |
 | **可携带** | 库就是标准 KDBX 4 文件，下载下来 KeePassXC 就能打开（`tests/compat/`） |

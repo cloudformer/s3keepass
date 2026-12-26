@@ -373,6 +373,56 @@ def test_unknown_routes(fake_s3):
     assert call("POST", vault("库1"), KDBX)[0] == 404
 
 
+# ---- the breach check: off by default; on, only a 5-digit prefix ever goes to Have I Been Pwned ----
+
+def test_breach_check_is_off_by_default(fake_s3, monkeypatch):
+    def no_request(*a, **k):
+        raise AssertionError("off means no request leaves")
+    monkeypatch.setattr(lf.urllib.request, "urlopen", no_request)
+    status, out, _ = call("GET", "/api/hibp/5BAA6")
+    assert status == 403 and "hibp_audit" in out["error"]
+    assert call("GET", "/api/hibp/5BAA6", auth=None)[0] == 401
+    assert "'__HIBP_AUDIT__' === '1'" not in call("GET", "/", auth=None)[1]   # the page is told, and told "off"
+    assert "'0' === '1'" in call("GET", "/", auth=None)[1]
+
+
+def test_breach_check_asks_for_the_prefix_and_nothing_else(fake_s3, monkeypatch):
+    asked = []
+
+    class Answer:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"1E4C9B93F3F0682250B6CF8331B7EE68FD8:42\r\n" + b"0" * 35 + b":0"
+
+    def urlopen(req, timeout):
+        asked.append((req.full_url, timeout))
+        return Answer()
+
+    monkeypatch.setattr(lf, "HIBP_AUDIT", True)
+    monkeypatch.setattr(lf.urllib.request, "urlopen", urlopen)
+    status, out, _ = call("GET", "/api/hibp/5baa6")
+    assert status == 200 and out["prefix"] == "5BAA6" and out["range"].startswith("1E4C9B93F3F0682250B6CF8331B7EE68FD8:42")
+    assert asked == [("https://api.pwnedpasswords.com/range/5BAA6", 8)]
+    for path in ("/api/hibp/5BAA", "/api/hibp/5BAA61", "/api/hibp/5BAAG", "/api/hibp/5BAA6/x",
+                 "/api/hibp/5BAA61E4C9B93F3F0682250B6CF8331B7EE68FD8"):   # a whole hash is never passed on
+        assert call("GET", path)[0] == 404
+    assert len(asked) == 1
+
+
+def test_breach_check_says_when_hibp_does_not_answer(fake_s3, monkeypatch):
+    def urlopen(req, timeout):
+        raise OSError("timed out")
+    monkeypatch.setattr(lf, "HIBP_AUDIT", True)
+    monkeypatch.setattr(lf.urllib.request, "urlopen", urlopen)
+    status, out, _ = call("GET", "/api/hibp/5BAA6")
+    assert status == 502 and "Have I Been Pwned" in out["error"]
+
+
 # ---- task 2: folders — keepass/ (top level) and keepass/<folder>/, names only, no rules ----
 
 def file(folder, name):

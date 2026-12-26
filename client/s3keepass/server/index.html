@@ -164,6 +164,17 @@ tr.row.sel td { background: var(--accent-bg); color: var(--accent-text); }
 .field .val.pw { font-family: var(--mono); letter-spacing: .04em; }
 .field pre { white-space: pre-wrap; word-break: break-word; font: inherit; background: var(--panel2); border: 1px solid var(--line);
   border-radius: 6px; padding: 8px 10px; max-height: 260px; overflow: auto; }
+/* password health: a dot (good / warn / bad) and one line of facts; worked out when shown, never stored */
+.hdot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: 1px; background: var(--line2); }
+.hdot.good { background: var(--ok); }
+.hdot.warn { background: var(--warn-line); }
+.hdot.bad { background: var(--err); }
+.health-sum { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 12px 0 10px; font-size: 13px; }
+.health-sum b { font-variant-numeric: tabular-nums; }
+.health-list { max-height: 46vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.health-list td { cursor: pointer; font-size: 13px; }
+.health-list tr:last-child td { border-bottom: none; }
+.health-foot { color: var(--muted); font-size: 12px; margin-top: 10px; line-height: 1.5; }
 .d-actions { display: flex; gap: 8px; margin: 18px 0 8px; }
 .d-meta { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 10px; line-height: 1.8; }
 
@@ -813,7 +824,122 @@ function strength(pw) {
   if (/[^a-zA-Z0-9]/.test(pw)) pool += 33;
   const bits = pw.length * Math.log2(pool || 1);
   const [label, color] = bits < 40 ? ['weak', '#dc2626'] : bits < 70 ? ['fair', '#f59e0b'] : bits < 100 ? ['good', '#16a34a'] : ['excellent', '#059669'];
-  return {pct: Math.min(100, bits), label: `${label} · ~${Math.round(bits)} bits`, color};
+  return {bits, pct: Math.min(100, bits), label: `${label} · ~${Math.round(bits)} bits`, color};
+}
+
+// ---------------- password health ----------------
+// Read from what the vault already holds each time it is shown; nothing is written to the .kdbx or kept in the browser.
+//   good  strong and used once — or strong and reused, with MFA (a TOTP in the entry)
+//   warn  weak or breached, with MFA; or reused without MFA
+//   bad   weak or breached, without MFA
+// Breaches are known only after "Check breaches" (off unless the deployment sets hibp_audit) and only until Lock.
+const HIBP_AUDIT = '__HIBP_AUDIT__' === '1';
+const WEAK_BITS = 40;   // the strength meter's "weak"
+function healthMap() {
+  const seen = new Map(), list = [], out = new Map();
+  for (const e of S.db.getDefaultGroup().allEntries()) {
+    if (Vault.inRecycleBin(S.db, e)) continue;
+    const f = Vault.fields(e);
+    if (!f.password) continue;
+    list.push([e, f]); seen.set(f.password, (seen.get(f.password) || 0) + 1);
+  }
+  for (const [e, f] of list) {
+    const bits = strength(f.password).bits, weak = bits < WEAK_BITS, reused = seen.get(f.password) - 1,
+      mfa = f.custom.some(c => c.name === Vault.OTP && c.value), pwned = (S.pwned && S.pwned.get(f.password)) || 0;
+    const level = weak || pwned ? (mfa ? 'warn' : 'bad') : reused && !mfa ? 'warn' : 'good';
+    out.set(e, {level, bits, weak, reused, mfa, pwned, title: f.title});
+  }
+  return out;
+}
+// months since the entry got the password it has now (an edit that kept the password does not make it new)
+function pwAge(e) {
+  let t = e.times.lastModTime;
+  try {
+    const pw = Vault.fields(e).password;
+    for (let i = e.history.length - 1; i >= 0 && Vault.fields(e.history[i]).password === pw; i--) t = e.history[i].times.lastModTime || t;
+  } catch (x) {}
+  if (!t) return {text: '', since: null};
+  const m = Math.max(0, Math.round((Date.now() - t) / 2592e6));   // 30 days
+  return {since: t, text: m < 1 ? '<1 mo' : m < 12 ? `${m} mo` : `${Math.floor(m / 12)} y${m % 12 ? ` ${m % 12} mo` : ''}`};
+}
+// the line next to an entry: its age, and for warn / bad the reasons
+function healthFacts(x, long) {
+  if (x.level === 'good') return [];
+  return [x.weak ? (long ? `weak (~${Math.round(x.bits)} bits)` : 'weak') : null,
+    x.pwned ? `${long ? 'found in breaches' : 'breached'} ${x.pwned.toLocaleString()}×` : null,
+    x.reused ? (long ? `reused in ${x.reused} other ${x.reused === 1 ? 'entry' : 'entries'}` : 'reused') : null,
+    x.mfa ? 'MFA' : 'no MFA'].filter(Boolean);
+}
+function healthLine(e, long) {
+  const x = S.health && S.health.get(e);
+  if (!x) return null;
+  const age = pwAge(e);
+  return h('span', {title: age.since ? `Password since ${age.since.toLocaleDateString()} · entry modified ${e.times.lastModTime ? e.times.lastModTime.toLocaleDateString() : '—'}` : null},
+    h('span', {class: 'hdot ' + x.level}), [long && age.text ? 'age ' + age.text : age.text, ...healthFacts(x, long)].filter(Boolean).join(' · '));
+}
+// k-anonymity: of each password's SHA-1 only the first 5 hex digits leave the browser; the hundreds of leaked hashes
+// that start with them come back and the match is made here. One request per distinct prefix, four at a time.
+async function checkBreaches(progress) {
+  const db = S.db, pws = [...new Set([...S.health.keys()].map(e => Vault.fields(e).password))];
+  const sha1 = async pw => [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(pw)))]
+    .map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+  const hashes = await Promise.all(pws.map(sha1)), jobs = new Map(), found = new Map();
+  hashes.forEach((x, i) => { const p = x.slice(0, 5); if (!jobs.has(p)) jobs.set(p, []); jobs.get(p).push(i); });
+  const queue = [...jobs], total = queue.length;
+  let done = 0;
+  const worker = async () => {
+    for (let job; (job = queue.shift());) {
+      const r = await call('GET', '/api/hibp/' + job[0]), counts = new Map();
+      for (const line of r.range.split('\n')) { const [suffix, n] = line.trim().split(':'); if (+n) counts.set(suffix, +n); }
+      for (const i of job[1]) found.set(pws[i], counts.get(hashes[i].slice(5)) || 0);
+      progress(++done, total);
+    }
+  };
+  await Promise.all(Array.from({length: 4}, worker));
+  if (!S || S.db !== db) throw new Error('the vault was locked');
+  S.pwned = found; S.pwnedAt = new Date();
+}
+function healthDialog() {
+  const ctl = {}, db = S.db, body = h('div', {});
+  const order = {bad: 0, warn: 1, good: 2};
+  const go = e => {
+    ctl.close();
+    S.group = e.parentGroup; S.entry = e; S.ticked.clear(); S.search = ''; $('#search').value = '';
+    for (let g = e.parentGroup; g; g = g.parentGroup) S.open.add(g.uuid.id);
+    renderVault(); pane('detail');
+  };
+  const draw = () => {
+    if (!S || S.db !== db) return;
+    S.health = healthMap();
+    const all = [...S.health], n = lv => all.filter(([, x]) => x.level === lv).length;
+    const rows = all.filter(([, x]) => x.level !== 'good').sort((a, b) => order[a[1].level] - order[b[1].level] || a[1].title.localeCompare(b[1].title));
+    const sum = (lv, label) => h('span', {}, h('span', {class: 'hdot ' + lv}), h('b', {}, String(n(lv))), ' ' + label);
+    body.replaceChildren(
+      h('div', {class: 'health-sum'}, h('span', {}, h('b', {}, String(all.length)), all.length === 1 ? ' password' : ' passwords'),
+        sum('bad', 'weak or breached, no MFA'), sum('warn', 'covered by MFA, or reused'), sum('good', 'good'),
+        h('span', {class: 'muted'}, `${all.filter(([, x]) => x.reused).length} reused`)),
+      rows.length ? h('div', {class: 'health-list'}, h('table', {}, rows.map(([e, x]) => h('tr', {class: 'row', title: 'Show this entry', onclick: () => go(e)},
+          h('td', {text: x.title || '(no title)'}),
+          h('td', {class: 'muted', text: groupPath(e.parentGroup).slice(1).join(' / ')}),
+          h('td', {}, healthLine(e))))))
+        : h('div', {class: 'empty'}, 'Every password here is strong and used once, or backed by MFA.'),
+      h('div', {class: 'health-foot'},
+        !HIBP_AUDIT ? 'Breaches: not checked — the breach check (Have I Been Pwned) is off in this deployment (hibp_audit).'
+        : S.pwnedAt ? `Breaches: checked at ${S.pwnedAt.toLocaleTimeString()}, kept in this tab until Lock. A password changed since then is not checked.`
+        : 'Breaches: not checked yet. The check sends only the first 5 characters of each password\'s SHA-1 hash, through this deployment, to Have I Been Pwned; the match is made in this browser and nothing is stored.'));
+  };
+  const btn = !HIBP_AUDIT ? null : h('button', {type: 'button', class: 'btn', onclick: async () => {
+    btn.disabled = true;
+    try {
+      await checkBreaches((i, total) => { btn.textContent = `Checking ${i} / ${total} …`; });
+      btn.textContent = '✓ Breaches checked';
+      draw(); renderVault();
+    } catch (x) { btn.textContent = '🌐 Check breaches'; toast('Breach check: ' + x.message, true); }
+    btn.disabled = false;
+  }}, '🌐 Check breaches');
+  draw();
+  return ask('Password health', [{el: body}], {wide: true, ok: false, cancel: 'Close', ctl, extra: btn,
+    note: 'Worked out from this vault each time it is shown. Nothing is written to the file.'});
 }
 function generatorDialog(use) {
   const o = genOpts();
@@ -1324,12 +1450,14 @@ function visibleEntries() {
 function renderVault() {
   if (!S) return;
   const ro = !!S.conflict;
+  S.health = healthMap();
   crumbs('Vaults', ...(S.folder ? [S.folder] : []), `${S.name}.kdbx`);
   toolbar([
     {icon: '👤', label: 'Copy user', title: 'Copy the user name (⌘B)', disabled: !S.entry, do: () => copyField('username')},
     {icon: '🔑', label: 'Copy password', title: 'Copy the password (⌘C)', disabled: !S.entry, do: () => copyField('password')},
     '|',
     {icon: '🎲', label: 'Generator', do: () => generatorDialog(false)},
+    {icon: '🩺', label: 'Health', title: 'Password health: weak, reused, without MFA, found in breaches', do: healthDialog},
     {icon: '🧹', label: 'Clean up', title: 'Empty every entry\'s history and the recycle bin, then save (the file shrinks)', disabled: ro, do: cleanUp},
     {icon: '⚙', label: 'Master key', title: 'Change the master password and key file', disabled: ro, do: changeMaster},
   ]);
@@ -1418,13 +1546,14 @@ function renderList(ro) {
       h('td', {}, f.username),
       h('td', {class: 'muted'}, host),
       searching ? h('td', {class: 'muted'}, groupPath(e.parentGroup).slice(1).join(' / ')) : null,
-      h('td', {class: 'muted'}, e.times.lastModTime ? e.times.lastModTime.toLocaleDateString() : ''));
+      h('td', {class: 'muted'}, healthLine(e) || (e.times.lastModTime ? e.times.lastModTime.toLocaleDateString() : '')));
   });
   const body = list.length ? h('table', {},
     h('tr', {}, h('th', {class: 'tick'}, h('input', {type: 'checkbox', title: 'Tick all', disabled: ro,
         checked: list.length > 0 && list.every(e => S.ticked.has(e)),
         onchange: ev => { for (const e of list) ev.target.checked ? S.ticked.add(e) : S.ticked.delete(e); renderVault(); }})),
-      h('th', {}, 'Title'), h('th', {}, 'User name'), h('th', {}, 'URL'), searching ? h('th', {}, 'Group') : null, h('th', {}, 'Modified')),
+      h('th', {}, 'Title'), h('th', {}, 'User name'), h('th', {}, 'URL'), searching ? h('th', {}, 'Group') : null,
+      h('th', {title: 'Password age; for a weak, reused or breached password, why. Entries without a password: the day they were modified'}, 'Health')),
     rows) : h('div', {class: 'empty'}, searching ? 'No match.' : Vault.inRecycleBin(S.db, S.group) ? 'Nothing in here.' :
       h('div', {}, 'No entries in this group.'));
   $('#list').replaceChildren(...[head, banner, ...notices, h('div', {class: 'list-body'}, body)].filter(Boolean));
@@ -1467,6 +1596,7 @@ function renderDetail(ro) {
     plain('User name', f.username),
     secret('Password', f.password),
     otp ? otpField(otp.value) : null,
+    S.health.has(e) ? h('div', {class: 'field'}, h('div', {class: 'k'}, 'Password health'), h('div', {class: 'v'}, h('span', {class: 'val'}, healthLine(e, true)))) : null,
     plain('URL', f.url, true),
     f.notes ? h('div', {class: 'field'}, h('div', {class: 'k'}, 'Notes'), h('pre', {text: f.notes})) : null,
     ...f.custom.filter(c => c.name !== Vault.OTP).map(c => c.protected ? secret(c.name, c.value) : plain(c.name, c.value)),

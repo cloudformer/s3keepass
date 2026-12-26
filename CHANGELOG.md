@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.13 — 2026-12-25
+
+**Password health**, read from the vault each time it is shown; nothing is written to the `.kdbx` or kept in the
+browser.
+
+- The entries list's last column is now **Health**: a dot and the password's age in months (`3 mo`, `1 y 3 mo` —
+  since the entry got the password it has now; an edit that kept it does not count), and for a password that is
+  not good, why (`weak · no MFA`). The entry's details show the same line in full. 🩺 **Health** in the top bar
+  lists every password that is not good; a click shows the entry.
+  - green: strong and used once — or strong and reused, with MFA (a TOTP in the entry)
+  - amber: weak or breached, with MFA; or reused without MFA
+  - red: weak or breached, without MFA
+  - weak = what the strength meter calls weak (under 40 bits).
+- **Breach check** (Have I Been Pwned), off by default: the deployment sets `hibp_audit` (env `HIBP_AUDIT=1`), then
+  🩺 Health has **Check breaches**. By k-anonymity: of each password's SHA-1 the browser sends the first 5 hex
+  digits to its own Lambda (`GET /api/hibp/<prefix>`; the page's CSP still allows no other origin), the Lambda asks
+  HIBP for the leaked hashes that start with them, and the match is made in the browser. Results stay in the tab
+  until Lock. Off: the route answers 403 and no request leaves.
+
 ## 0.1.12 — 2026-11-22
 
 - Docs: a console diagram under `docs/` (SVG), embedded in the README and the PyPI page. No code change.

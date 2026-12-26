@@ -35,6 +35,10 @@ Sign-in: two methods, each on or off; a request passes when any method that is o
     GET    /api/template                      what a new vault starts with: base_template.json (in this package),
                                               overridden field by field by s3://<bucket>/config/custom_template.json
                                               when the deployment sets one (the module's custom_template)
+    GET    /api/hibp/<5 hex digits>           the breach check, only when the deployment sets hibp_audit (else 403):
+                                              Have I Been Pwned's leaked SHA-1 hashes that start with these digits,
+                                              "SUFFIX:COUNT" lines. The browser sends no more than the 5 digits and
+                                              finds its own hash in the answer; nothing is stored or logged
 
 Access records: every read, save, create, delete and reported unlock is one small JSON object,
 log/<vault key>/<time>-<random>.json (write-only, so concurrent writers never collide; the bucket's lifecycle
@@ -64,7 +68,9 @@ CLOUDFLARE_AUTH = os.environ.get("CLOUDFLARE_AUTH", "0") == "1"
 CLOUDFLARE_TEAM = os.environ.get("CLOUDFLARE_TEAM", "")   # <team>.cloudflareaccess.com
 CLOUDFLARE_AUD = os.environ.get("CLOUDFLARE_AUD", "")     # the Access application's AUD tag
 CONSOLE = os.environ.get("CONSOLE", "1") == "1"
+HIBP_AUDIT = os.environ.get("HIBP_AUDIT", "0") == "1"   # the breach check (GET /api/hibp/<prefix>); off: the route refuses
 BUCKET = os.environ.get("BUCKET", "")
+HIBP_RANGE = "https://api.pwnedpasswords.com/range/"   # + the first 5 hex digits of a SHA-1; answers "SUFFIX:COUNT" lines
 PREFIX = "keepass/"                 # fixed layout: s3://<bucket>/keepass/[<folder>/]<name>.kdbx
 MAIN = ""                           # the top level, keepass/ itself; a folder is one level down
 CUSTOM_TEMPLATE_KEY = "config/custom_template.json"  # the deployment's overrides of base_template.json (optional)
@@ -75,7 +81,7 @@ HERE = os.path.dirname(__file__)
 with open(os.path.join(HERE, "..", "__init__.py"), encoding="utf-8") as f:
     VERSION = re.search(r'__version__ = "([^"]+)"', f.read()).group(1)   # this package's release, shown on the page
 with open(os.path.join(HERE, "index.html"), encoding="utf-8") as f:
-    INDEX_HTML = f.read().replace("__VERSION__", VERSION)
+    INDEX_HTML = f.read().replace("__VERSION__", VERSION).replace("__HIBP_AUDIT__", "1" if HIBP_AUDIT else "0")
 with open(os.path.join(HERE, "base_template.json"), encoding="utf-8") as f:
     BASE_TEMPLATE = json.load(f)   # the safe defaults every deployment starts from
 VENDOR = {}
@@ -131,6 +137,10 @@ class TooLarge(Exception):
 
 class Misconfigured(Exception):
     """The deployment's own settings are wrong (500, with what to fix)."""
+
+
+class Upstream(Exception):
+    """A service this Lambda asked did not answer (502)."""
 
 
 # ---------------- shared: the same in every project ----------------
@@ -249,7 +259,7 @@ def _identity(event):
 
 
 ERRORS = [(BadRequest, 400), (Forbidden, 403), (NotFound, 404), (Stale, 409), (Conflict, 412), (TooLarge, 413),
-          (PreconditionRequired, 428)]   # exception class -> HTTP status
+          (PreconditionRequired, 428), (Upstream, 502)]   # exception class -> HTTP status
 
 
 def lambda_handler(event, context):
@@ -580,6 +590,23 @@ def list_versions(event, folder, name):
     return {"name": name, "versions": versions, "backend": f"S3 list versions {key} · {len(versions)}"}
 
 
+def hibp_range(event, prefix):
+    """The breach check, by k-anonymity: the browser sends the first 5 hex digits of a password's SHA-1 and nothing
+    else; this asks Have I Been Pwned for every leaked hash that starts with them (several hundred) and hands the
+    list back; the browser looks for its own hash in it. Neither this Lambda nor HIBP learns which password was
+    asked about. Off unless the deployment sets hibp_audit; nothing is stored or logged."""
+    if not HIBP_AUDIT:
+        raise Forbidden("the breach check is off: set hibp_audit = true and apply")
+    prefix = prefix.upper()
+    req = urllib.request.Request(HIBP_RANGE + prefix, headers={"user-agent": "s3keepass/" + VERSION, "add-padding": "true"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            text = r.read().decode("ascii")
+    except Exception as e:  # noqa: BLE001 - any failure to reach HIBP is the same 502
+        raise Upstream(f"Have I Been Pwned did not answer: {e}") from None
+    return {"prefix": prefix, "range": text, "backend": "hibp range"}
+
+
 def _main(handler):
     """/api/vaults/<name>: the same handler, in the main folder (keepass/<name>.kdbx)."""
     return lambda event, name: handler(event, MAIN, name)
@@ -594,6 +621,7 @@ ROUTES = [
     ("POST",   re.compile(r"/api/move"), move_vault),
     ("GET",    re.compile(r"/api/audit"), audit),
     ("GET",    re.compile(r"/api/template"), template),
+    ("GET",    re.compile(r"/api/hibp/(?P<prefix>[0-9A-Fa-f]{5})"), hibp_range),
     ("GET",    re.compile(FILE + "/versions"), list_versions),
     ("GET",    re.compile(FILE), get_vault),
     ("PUT",    re.compile(FILE), put_vault),

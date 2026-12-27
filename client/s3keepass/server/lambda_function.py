@@ -27,6 +27,9 @@ Sign-in: two methods, each on or off; a request passes when any method that is o
                                               for (kept as S3 metadata, shown in the file list)
     DELETE /api/vaults/<name>                 If-Match <etag> required; the bucket keeps old versions
     GET    /api/vaults/<name>/versions        the file's S3 versions, newest first
+    DELETE /api/vaults/<name>/versions        ?version=<id>: that older version, or ?older=1: every version but the
+                                              current one — for good (after a master key change the older versions
+                                              still open with the old key). Never the current version
     /api/files/<folder>/<name>[/versions]     the same, in a sub-folder (keepass/<folder>/<name>.kdbx)
     POST   /api/move                          {"path", "etag", "folder"}: move a vault file to another folder ("" = the
                                               top level). S3 has no rename: the copy is written (never over an existing
@@ -42,7 +45,7 @@ Sign-in: two methods, each on or off; a request passes when any method that is o
                                               "SUFFIX:COUNT" lines. The browser sends no more than the 5 digits and
                                               finds its own hash in the answer; nothing is stored or logged
 
-Access records: every read, save, create, delete and reported unlock is one small JSON object,
+Access records: every read, save, create, delete, deleted version and reported unlock is one small JSON object,
 log/<vault key>/<time>-<random>.json (write-only, so concurrent writers never collide; the bucket's lifecycle
 rule expires them), and one JSON line in CloudWatch. Recording never blocks the vault: a failed write is logged.
 
@@ -669,6 +672,38 @@ def list_versions(event, folder, name):
     return {"name": name, "versions": versions, "backend": f"S3 list versions {key} · {len(versions)}"}
 
 
+def delete_versions(event, folder, name):
+    """Older versions of a vault file, deleted for good: one (?version=<id>) or all of them (?older=1). The current
+    version is never deleted here. What a master key change needs: the older versions still open with the old key."""
+    key, q = _key(folder, name), event.get("queryStringParameters") or {}
+    version, older = (q.get("version") or "").strip(), (q.get("older") or "").strip() == "1"
+    if bool(version) == older:
+        raise BadRequest("send ?version=<id> (one older version) or ?older=1 (every version but the current one)")
+    rows = list_versions(event, folder, name)["versions"]
+    if version:
+        gone = [v for v in rows if v["version_id"] == version]
+        if not gone:
+            raise NotFound(f"no vault {name!r} version {version}")
+        if gone[0]["latest"]:
+            raise BadRequest("that is the current version: only older versions are deleted here")
+    else:
+        gone = [v for v in rows if not v["latest"]]
+    done = 0
+    try:
+        for v in gone:
+            s3.delete_object(Bucket=BUCKET, Key=key, VersionId=v["version_id"])
+            done += 1
+    except ClientError as e:
+        if _code(e) != "AccessDenied":
+            raise
+        raise Forbidden("this deployment may not delete versions: its Lambda role needs s3:DeleteObjectVersion "
+                        "(the s3keepass Terraform module from 0.2.13)") from None
+    finally:
+        if done:
+            _record(event, key, "delete-versions", count=done, saved=[v["modified"] for v in gone[:done]])
+    return {"name": name, "deleted": done, "backend": f"S3 delete {done} older version{'' if done == 1 else 's'} of {key}"}
+
+
 def hibp_range(event, prefix):
     """The breach check, by k-anonymity: the browser sends the first 5 hex digits of a password's SHA-1 and nothing
     else; this asks Have I Been Pwned for every leaked hash that starts with them (several hundred) and hands the
@@ -702,11 +737,13 @@ ROUTES = [
     ("GET",    re.compile(r"/api/template"), template),
     ("GET",    re.compile(r"/api/hibp/(?P<prefix>[0-9A-Fa-f]{5})"), hibp_range),
     ("GET",    re.compile(FILE + "/versions"), list_versions),
+    ("DELETE", re.compile(FILE + "/versions"), delete_versions),
     ("GET",    re.compile(FILE), get_vault),
     ("PUT",    re.compile(FILE), put_vault),
     ("DELETE", re.compile(FILE), delete_vault),
     ("GET",    re.compile(r"/api/vaults"), list_vaults),
     ("GET",    re.compile(MAIN_FILE + "/versions"), _main(list_versions)),
+    ("DELETE", re.compile(MAIN_FILE + "/versions"), _main(delete_versions)),
     ("GET",    re.compile(MAIN_FILE), _main(get_vault)),
     ("PUT",    re.compile(MAIN_FILE), _main(put_vault)),
     ("DELETE", re.compile(MAIN_FILE), _main(delete_vault)),

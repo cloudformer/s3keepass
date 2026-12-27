@@ -346,6 +346,40 @@ def test_versions_and_reading_an_old_one(fake_s3):
     assert call("GET", vault("missing") + "/versions")[0] == 404
 
 
+def test_older_versions_are_deleted_for_good_never_the_current_one(fake_s3):
+    """After a master key change the older versions still open with the old key: one of them, or all, can go."""
+    etag = create("库1")
+    for i in (2, 3, 4):
+        etag = call("PUT", vault("库1"), KDBX + b"v%d" % i, headers={"if-match": etag})[1]["etag"]
+    ids = lambda: [v["version_id"] for v in call("GET", vault("库1") + "/versions")[1]["versions"]]   # noqa: E731
+    current, second, third, oldest = ids()
+    assert call("DELETE", vault("库1") + "/versions")[0] == 400                                       # which ones?
+    assert call("DELETE", vault("库1") + "/versions", query={"version": oldest, "older": "1"})[0] == 400
+    assert call("DELETE", vault("库1") + "/versions", query={"version": current})[0] == 400          # never the current one
+    assert call("DELETE", vault("库1") + "/versions", query={"version": "nope"})[0] == 404
+    assert call("DELETE", vault("missing") + "/versions", query={"older": "1"})[0] == 404
+    assert ids() == [current, second, third, oldest]
+    status, out, _ = call("DELETE", vault("库1") + "/versions", query={"version": oldest})
+    assert status == 200 and out["deleted"] == 1 and ids() == [current, second, third]
+    assert call("GET", vault("库1"), query={"version": oldest})[0] == 404                             # gone for good
+    status, out, _ = call("DELETE", vault("库1") + "/versions", query={"older": "1"})
+    assert status == 200 and out["deleted"] == 2 and ids() == [current]
+    assert call("DELETE", vault("库1") + "/versions", query={"older": "1"})[1]["deleted"] == 0
+    assert call("GET", vault("库1"))[1] == KDBX + b"v4"                                               # the vault is as it was
+    records = [r for r in call("GET", "/api/audit", query={"path": "keepass/库1.kdbx", "limit": "50"})[1]["records"]
+               if r["action"] == "delete-versions"]
+    assert sorted(r["count"] for r in records) == [1, 2] and all(r["who"] == "admin" for r in records)
+
+
+def test_deleting_versions_says_when_the_deployment_does_not_allow_it(fake_s3, monkeypatch):
+    etag = create("库1")
+    call("PUT", vault("库1"), KDBX + b"2", headers={"if-match": etag})
+    monkeypatch.setattr(fake_s3, "delete_object", lambda **k: fake_s3._err("AccessDenied", "DeleteObject"))
+    status, out, _ = call("DELETE", vault("库1") + "/versions", query={"older": "1"})
+    assert status == 403 and "s3:DeleteObjectVersion" in out["error"]
+    assert len(call("GET", vault("库1") + "/versions")[1]["versions"]) == 2
+
+
 def test_delete_needs_the_current_etag_and_keeps_versions(fake_s3):
     etag = create("库1")
     assert call("DELETE", vault("库1"))[0] == 428

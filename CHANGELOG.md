@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.19 — 2026-12-26
+
+**Older versions of a vault can be deleted for good.** After a master key change (or a stronger protection level)
+the file's older S3 versions still open with the old key, and anyone signed in can download them. 🕘 Versions now has
+**Delete** on every older version and **Delete all older versions**; the current version is never deleted there.
+Each deletion is an access record (`delete-versions`). The Lambda role needs `s3:DeleteObjectVersion` on the vault
+files: the Terraform module grants it from 0.2.13, and the page says so when a deployment does not.
+
 ## 0.1.18 — 2026-12-26
 
 UI only: **the key derivation reads as plain facts.** A file's details have two lines, `Encryption` (AES-256) and

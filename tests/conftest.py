@@ -91,7 +91,10 @@ class FakeS3:
             self._err("404", "HeadObject")
         return {"ETag": cur["etag"], "Metadata": cur.get("meta", {})}
 
-    def delete_object(self, Bucket, Key):
+    def delete_object(self, Bucket, Key, VersionId=None):
+        if VersionId:                                 # that version, for good
+            self.versions[Key] = [v for v in self.versions.get(Key, []) if v["id"] != VersionId]
+            return {"VersionId": VersionId}
         self._add(Key, body=b"", etag="", deleted=True)
         return {"DeleteMarker": True}
 

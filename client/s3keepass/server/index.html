@@ -1450,16 +1450,30 @@ async function versionsDialog(v) {
     } catch (e) { return toast(e.message, true); }
     ctl.close(); toast('Restored'); showHome();
   };
+  // older versions, for good: after a master key change they still open with the old key. x: one version; none: all
+  const older = data.versions.filter(x => !x.latest);
+  const remove = async x => {
+    const n = x ? 1 : older.length;
+    if (!(await confirmDlg(x ? `Delete this version of ${v.name}?` : `Delete all ${n} older versions of ${v.name}?`,
+      (x ? `The version saved ${when(x.modified)} is` : 'Every version but the current one is') + ' deleted for good: it cannot be restored here.'))) return;
+    try { await call('DELETE', vaultPath(v.name, v.folder) + '/versions?' + (x ? 'version=' + encodeURIComponent(x.version_id) : 'older=1')); }
+    catch (e) { return toast(e.message, true); }
+    ctl.close(); toast(n === 1 ? 'Version deleted' : `${n} versions deleted`); versionsDialog(v);
+  };
   const table = h('table', {},
     h('tr', {}, h('th', {}, 'Saved'), h('th', {}, 'Size'), h('th', {})),
     data.versions.map(x => h('tr', {class: 'row'},
       h('td', {}, when(x.modified), ' ', x.latest && !x.deleted ? h('span', {class: 'tag'}, 'current') : null,
         x.deleted ? h('span', {class: 'tag'}, 'deleted') : null),
       h('td', {class: 'muted'}, x.deleted ? '' : size(x.size)),
-      h('td', {}, x.deleted ? null : h('div', {class: 'actions'},
-        x.latest ? null : h('button', {class: 'btn sm', type: 'button', onclick: () => restore(x)}, 'Restore'))))));
-  await ask(`Versions of ${v.name}`, [{el: h('div', {style: 'max-height:55vh;overflow:auto;margin-top:8px'}, table)}],
-    {ok: false, cancel: 'Close', wide: true, ctl, note: 'Every save is an S3 object version; the bucket keeps the newest ones (lifecycle rule).'});
+      h('td', {}, x.latest ? null : h('div', {class: 'actions'},
+        x.deleted ? null : h('button', {class: 'btn sm', type: 'button', onclick: () => restore(x)}, 'Restore'),
+        h('button', {class: 'btn sm', type: 'button', onclick: () => remove(x)}, 'Delete'))))));
+  await ask(`Versions of ${v.name}`, [{el: h('div', {style: 'max-height:55vh;overflow:auto;margin-top:8px'}, table)},
+    {el: older.length > 1 ? h('div', {class: 'actions', style: 'margin-top:10px'},
+      h('button', {class: 'btn sm', type: 'button', onclick: () => remove()}, `Delete all ${older.length} older versions`)) : h('span', {})}],
+    {ok: false, cancel: 'Close', wide: true, ctl, note: 'Every save is an S3 object version; the bucket keeps the newest ones (lifecycle rule). ' +
+      'After a master key change the older versions still open with the old key: delete them.'});
 }
 
 // ---------------- unlock / lock ----------------
